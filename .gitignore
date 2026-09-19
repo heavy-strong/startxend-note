@@ -4,3 +4,8 @@ Native/build/
 Native/DerivedData/
 *.xcuserstate
 xcuserdata/
+node_modules/
+dist/
+release/
+.desktop-staging/
+.desktop-test-data/

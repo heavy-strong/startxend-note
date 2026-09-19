@@ -1,16 +1,22 @@
 # Folio
 
-**네이티브 앱이 추가되었습니다.** macOS 14+ / iOS 17+ SwiftUI 앱의 실행·설치·기능·검증 범위는 [Native/README.md](Native/README.md)를 참고하세요. Xcode 프로젝트는 `Native/Folio.xcodeproj`, Mac 실행 앱은 `Native/build/Folio.app`입니다. 아래 내용은 기존 웹 버전 기준입니다.
+**Electron + Vite 개발 환경이 추가되었습니다.** `npm run dev:desktop`으로 웹 UI를 데스크톱 앱에서 실행하고 HMR로 빠르게 수정할 수 있습니다. 실행·패키징·저장 위치는 [desktop/README.md](desktop/README.md)를 참고하세요.
 
-macOS·iOS 브라우저를 위한 한국어 개인 노트 앱의 첫 구현입니다. 외부 런타임 의존성 없이 실행합니다. **Obsidian의 모든 기능을 구현한 제품은 아닙니다.**
+macOS 14+ / iOS 17+ SwiftUI 앱도 `Native/`에 유지됩니다. [네이티브 앱 안내](Native/README.md). 아래 기능 목록은 웹/Electron 화면 기준입니다.
+
+macOS 데스크톱과 브라우저에서 사용하는 한국어 개인 노트 앱입니다. **Obsidian의 모든 기능을 구현한 제품은 아닙니다.**
 
 ## 실행
 
 ```sh
+nvm use              # Node.js 22.12 이상
+npm install
+npm run dev:desktop  # Electron + Vite HMR
+# 브라우저만 개발하려면:
 npm run dev
 ```
 
-Mac에서 http://localhost:5173 을 엽니다. `npm test`로 코어 테스트를 실행합니다.
+브라우저 개발 서버는 http://localhost:5173 입니다. Electron 개발 서버는 5174부터 빈 포트를 사용합니다. `npm test`로 웹 코어와 데스크톱 저장소 테스트를 실행합니다.
 
 ## 구현한 기능
 
@@ -25,13 +31,13 @@ Mac에서 http://localhost:5173 을 엽니다. `npm test`로 코어 테스트를
 
 ## Mac과 iPhone에서 사용
 
-정적 파일을 HTTPS로 호스팅한 뒤 각 기기에서 주소를 열어 사용합니다. 서버 실행용 `server.mjs`, 개발용 `tests`는 호스팅할 필요가 없습니다. 로컬 개발 서버는 Mac의 루프백에만 바인딩됩니다. iPhone의 `localhost`는 Mac을 가리키지 않습니다.
+`npm run build`로 생성한 `dist/`를 HTTPS로 호스팅한 뒤 각 기기에서 주소를 열어 사용합니다. 소스 전체를 호스팅하지 마세요. 개발 서버는 Mac의 루프백에만 바인딩됩니다. iPhone의 `localhost`는 Mac을 가리키지 않습니다.
 
-iPhone에서는 Safari의 공유 메뉴에서 홈 화면에 추가할 수 있습니다. 설치와 오프라인 캐시는 HTTPS 접속이 필요하며, 최초 온라인 로드가 완료되어야 합니다. Mac에서도 브라우저가 제공하는 웹 앱 설치 기능을 사용할 수 있습니다. 네이티브 `.app`/`.ipa`나 App Store 배포는 포함하지 않습니다. iOS 실기기 설치는 아직 검증하지 않았습니다.
+iPhone에서는 Safari의 공유 메뉴에서 홈 화면에 추가할 수 있습니다. 오프라인 캐시는 HTTPS 접속과 최초 온라인 로드가 필요합니다. Electron은 데스크톱용이며 iPhone을 지원하지 않습니다. iOS 네이티브 앱은 별도 SwiftUI 프로젝트를 사용합니다. iOS 실기기 설치는 아직 검증하지 않았습니다.
 
 ## 저장 방식과 제한
 
-노트는 해당 브라우저·접속 주소의 localStorage에 저장됩니다. 서버에 업로드하지 않으며 기기 간 자동 동기화는 없습니다. 사이트 데이터 삭제 시 노트도 지워질 수 있으므로 JSON 백업을 보관하세요. 저장 공간 초과·접근 실패 시 저장 실패를 표시합니다. 다른 탭이 먼저 저장하면 현재 탭의 덮어쓰기를 차단합니다. 현재 내용을 백업하고 새로고침해 다른 탭 변경을 읽어야 합니다.
+브라우저는 해당 접속 주소의 localStorage에, Electron은 `~/Library/Application Support/Folio Desktop/Vault/folio-vault.json`에 저장합니다. 서버에 업로드하지 않으며 기기 간 자동 동기화는 없습니다. 정기적으로 JSON 백업을 보관하세요. 저장 실패나 외부 수정 충돌은 화면에 표시하고 덮어쓰기를 중단합니다.
 
 JSON 가져오기는 기존 데이터를 대체하지 않고 새 ID로 추가합니다. 따라서 같은 백업을 반복해서 가져오면 중복 노트가 생길 수 있습니다. 같은 제목의 링크는 첫 번째 일치 노트를 엽니다. 제목 변경 시 기존 링크를 자동 수정하지 않습니다.
 

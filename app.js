@@ -1,5 +1,8 @@
 import {escapeHTML as esc,links,markdown,validateVault,localDay} from './core.js';
+import { desktop, loadVault, saveVault, flushVault, vaultPath, recoveryJSON, acknowledgeRecovery, showVault } from './storage.js';
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const events = new AbortController();
+const listen = (element, name, handler) => element.addEventListener(name, handler, { signal: events.signal });
 const KEY='folio-vault-v1';let section='all',filter='',sort='updated',current=null,view='grid';
 const now=Date.now();const make=(title,content,folder,tags=[],star=false)=>({id:crypto.randomUUID(),title,content,folder,tags,star,created:now,updated:now,deleted:false});
 const initial=()=>({folders:['일상의 기록','프로젝트','배움과 영감'],notes:[
@@ -9,10 +12,12 @@ make('만들고 싶은 것들','일상에서 발견한 작은 불편함, 그리�
 make('이번 주의 작은 목표','큰 계획보다 꾸준한 작은 한 걸음. 이번 주에 지키고 싶은 약속들.\n\n- [ ] 매일 10분 글쓰기\n- [x] 작업 공간 정리하기\n- [ ] 책 한 권 끝까지 읽기\n- [ ] 새로운 아이디어 하나 실험하기','일상의 기록',['루틴','기록']),
 make('좋은 문장을 수집하는 마음','책 속에서, 대화 속에서 오래 머무르는 문장들이 있다. 잊기 전에 적어 두기.\n\n> 기록은 미래의 나에게 보내는 편지다.\n\n## 오늘의 생각\n다시 읽고 싶은 문장을 여기에 모아 보세요.\n\n[[나만의 지식 정원 가꾸기]]','배움과 영감',['독서','영감']),
 make('느리게, 꾸준하게','잠시 멈추면 보이는 것들. 산책하며 떠오른 생각과 일상의 작은 발견들.\n\n## 나의 속도 찾기\n모든 것을 한 번에 정리할 필요는 없다. 오늘의 작은 메모 하나면 충분하다.\n\n**꾸준함은 가장 조용한 힘이다.**','일상의 기록',['생각','일상'])]});
-let state;let loadFailed=false;let lastSaved=null;try{const raw=localStorage.getItem(KEY);lastSaved=raw;state=raw?validateVault(JSON.parse(raw)):initial();}catch{state={notes:[],folders:[]};loadFailed=true;}
+let state;let loadFailed=false;let loadError='';let saveGeneration=0;
+try{state=(await loadVault())??initial();}catch(error){state={notes:[],folders:[]};loadFailed=true;loadError=error.message;}
+if(import.meta.hot?.data.uiState)state=import.meta.hot.data.uiState;
 const active=()=>state.notes.filter(n=>!n.deleted);const note=()=>state.notes.find(n=>n.id===current);
 function toast(text){$('#toast').textContent=text;$('#toast').classList.add('visible');clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('#toast').classList.remove('visible'),3500);}
-function persist(){try{if(loadFailed||localStorage.getItem(KEY)!==lastSaved)throw Error();const serialized=JSON.stringify(state);localStorage.setItem(KEY,serialized);lastSaved=serialized;$('#save-status').textContent='저장됨';return true;}catch{$('#save-status').textContent='저장 실패';toast('저장할 수 없습니다. 설정에서 지금 백업해 주세요.');return false;}}
+function persist(){try{if(loadFailed)throw Error(loadError||'보관함을 읽지 못했습니다.');const generation=++saveGeneration;$('#save-status').textContent='저장 중…';saveVault(state).then(()=>{if(generation===saveGeneration)$('#save-status').textContent='저장됨';}).catch(error=>{$('#save-status').textContent='저장 실패';toast(error.message);});return true;}catch(error){$('#save-status').textContent='저장 실패';toast(error.message);return false;}}
 function title(){return ({all:'모든 노트',star:'즐겨찾기',daily:'일일 노트',graph:'그래프 뷰',trash:'휴지통',folder:filter,tag:'# '+filter})[section];}
 function render(){
  const nav=[['all','▤','모든 노트',active().length],['star','☆','즐겨찾기',active().filter(n=>n.star).length],['daily','▦','일일 노트',''],['graph','♧','그래프 뷰',''],['trash','♲','휴지통',state.notes.filter(n=>n.deleted).length]];
@@ -41,12 +46,51 @@ function showSearch(){if(!$('#search-dialog').open)$('#search-dialog').showModal
 function theme(){document.body.classList.toggle('dark');try{localStorage.setItem('folio-theme',document.body.classList.contains('dark')?'dark':'light');}catch{}}
 try{document.body.classList.toggle('dark',localStorage.getItem('folio-theme')==='dark');}catch{}
 const actions={'new-note':()=>createNote(),'daily-cta':daily,'search-launch':showSearch,'command-button':()=>{showSearch();$('#global-search').value='>';search();},'close-search':()=>$('#search-dialog').close(),'close-editor':()=>$('#editor-dialog').close(),'editor-close-x':()=>$('#editor-dialog').close(),'settings':()=>$('#settings-dialog').showModal(),'vault':()=>$('#settings-dialog').showModal(),'theme-toggle':theme,'settings-theme':theme,'mobile-menu':()=>document.body.classList.toggle('menu-open'),'view-grid':()=>{view='grid';render();},'view-list':()=>{view='list';render();},'add-folder':async()=>{const name=await ask('새 폴더 이름');if(name&&!state.folders.includes(name)){state.folders.push(name);persist();go('folder',name);}},'editor-star':()=>{note().star=!note().star;persist();$('#editor-star').textContent=note().star?'★':'☆';render();},'delete-note':()=>{note().deleted=true;persist();$('#editor-dialog').close();render();toast('휴지통으로 이동했습니다. 복원할 수 있습니다.');},'export-note':()=>download((note().title.replace(/[\\/:*?"<>|]/g,'_')||'note')+'.md',note().content,'text/markdown'),'export-vault':()=>download('folio-backup-'+localDay()+'.json',JSON.stringify(state,null,2),'application/json'),'import-vault':()=>$('#file-input').click()};
-for(const [id,fn]of Object.entries(actions))$('#'+id).addEventListener('click',fn);
-document.addEventListener('click',async e=>{const el=e.target.closest('button,[data-note]');if(!el)return;const d=el.dataset;if(d.section)go(d.section);if(d.folder!==undefined)go('folder',d.folder);if(d.tag)go('tag',d.tag);if(d.note)openNote(d.note);if(d.searchNote){$('#search-dialog').close();openNote(d.searchNote);}if(d.close)$('#'+d.close).close();if(d.sort){sort=d.sort;$$('[data-sort]').forEach(b=>b.classList.toggle('selected',b===el));render();}if(d.mode){$('.writing-area').dataset.mode=d.mode;$$('[data-mode]').filter(b=>b.tagName==='BUTTON').forEach(b=>b.classList.toggle('active',b===el));}if(d.restore){state.notes.find(n=>n.id===d.restore).deleted=false;persist();render();}if(d.purge){if(await ask('영구 삭제하려면 “삭제”를 입력하세요')==='삭제'){state.notes=state.notes.filter(n=>n.id!==d.purge);persist();render();}}if(d.link){const name=d.link;const found=active().find(n=>n.title===name);if(found)openNote(found.id);else createNote(name);}if(d.heading)$('#heading-'+d.heading)?.scrollIntoView({behavior:'smooth'});if(d.command){$('#search-dialog').close();if(d.command==='new')createNote();if(d.command==='daily')daily();if(d.command==='graph')go('graph');if(d.command==='settings')$('#settings-dialog').showModal();}if(d.format){const t=$('#note-content'),a=t.selectionStart,b=t.selectionEnd,s=t.value.slice(a,b);const formats={bold:`**${s||'굵은 글씨'}**`,italic:`*${s||'기울임'}*`,heading:`\n## ${s||'제목'}`,link:`[[${s||'노트 제목'}]]`,task:`\n- [ ] ${s}`,code:'\n```\n'+s+'\n```\n',quote:`\n> ${s}`};t.setRangeText(formats[d.format],a,b,'end');saveEditor();t.focus();}});
-$('#preview').addEventListener('change',e=>{if(e.target.dataset.task!==undefined){const lines=$('#note-content').value.split('\n');const i=Number(e.target.dataset.task);lines[i]=lines[i].replace(/\[[ xX]\]/,e.target.checked?'[x]':'[ ]');$('#note-content').value=lines.join('\n');saveEditor();}});
-['note-title','note-content','note-tags','note-folder'].forEach(id=>$('#'+id).addEventListener('input',saveEditor));$('#global-search').addEventListener('input',search);$('#global-search').addEventListener('keydown',e=>{if(e.key==='Enter')$('#search-results button')?.click();});$('#graph').addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.dataset.note)openNote(e.target.dataset.note);});
-document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();showSearch();}if((e.metaKey||e.ctrlKey)&&e.key==='s'){e.preventDefault();if($('#editor-dialog').open)saveEditor();}if(e.altKey&&e.key.toLowerCase()==='n'){e.preventDefault();createNote();}});
-$('#file-input').addEventListener('change',async e=>{let imported=0;try{const additions=[],folders=new Set(state.folders);for(const file of e.target.files){if(file.size>10*1024*1024)throw Error('파일은 10MB 이하로 가져와 주세요.');const text=await file.text();if(file.name.endsWith('.json')){const data=validateVault(JSON.parse(text));data.folders.forEach(f=>folders.add(f));for(const n of data.notes)additions.push({...n,id:crypto.randomUUID()});}else if(/\.(md|markdown|txt)$/i.test(file.name)){const n=make(file.name.replace(/\.[^.]+$/,''),text,'');n.created=n.updated=Date.now();additions.push(n);}else throw Error('지원하지 않는 파일 형식입니다.');}state.notes.push(...additions);state.folders=[...folders];imported=additions.length;if(persist())toast(imported+'개의 노트를 가져왔습니다.');render();}catch(error){toast(error.message);}e.target.value='';});
-window.addEventListener('storage',e=>{if(e.key===KEY)toast('다른 창에서 변경되었습니다. 현재 기록을 백업한 뒤 새로고침하세요.');});
-render();if(loadFailed)toast('기존 저장 데이터를 읽을 수 없어 덮어쓰기를 중단했습니다.');
-if('serviceWorker'in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
+for(const [id,fn]of Object.entries(actions))listen($('#'+id),'click',fn);
+listen(document,'click',async e=>{const el=e.target.closest('button,[data-note]');if(!el)return;const d=el.dataset;if(d.section)go(d.section);if(d.folder!==undefined)go('folder',d.folder);if(d.tag)go('tag',d.tag);if(d.note)openNote(d.note);if(d.searchNote){$('#search-dialog').close();openNote(d.searchNote);}if(d.close)$('#'+d.close).close();if(d.sort){sort=d.sort;$$('[data-sort]').forEach(b=>b.classList.toggle('selected',b===el));render();}if(d.mode){$('.writing-area').dataset.mode=d.mode;$$('[data-mode]').filter(b=>b.tagName==='BUTTON').forEach(b=>b.classList.toggle('active',b===el));}if(d.restore){state.notes.find(n=>n.id===d.restore).deleted=false;persist();render();}if(d.purge){if(await ask('영구 삭제하려면 “삭제”를 입력하세요')==='삭제'){state.notes=state.notes.filter(n=>n.id!==d.purge);persist();render();}}if(d.link){const name=d.link;const found=active().find(n=>n.title===name);if(found)openNote(found.id);else createNote(name);}if(d.heading)$('#heading-'+d.heading)?.scrollIntoView({behavior:'smooth'});if(d.command){$('#search-dialog').close();if(d.command==='new')createNote();if(d.command==='daily')daily();if(d.command==='graph')go('graph');if(d.command==='settings')$('#settings-dialog').showModal();}if(d.format){const t=$('#note-content'),a=t.selectionStart,b=t.selectionEnd,s=t.value.slice(a,b);const formats={bold:`**${s||'굵은 글씨'}**`,italic:`*${s||'기울임'}*`,heading:`\n## ${s||'제목'}`,link:`[[${s||'노트 제목'}]]`,task:`\n- [ ] ${s}`,code:'\n```\n'+s+'\n```\n',quote:`\n> ${s}`};t.setRangeText(formats[d.format],a,b,'end');saveEditor();t.focus();}});
+listen($('#preview'),'change',e=>{if(e.target.dataset.task!==undefined){const lines=$('#note-content').value.split('\n');const i=Number(e.target.dataset.task);lines[i]=lines[i].replace(/\[[ xX]\]/,e.target.checked?'[x]':'[ ]');$('#note-content').value=lines.join('\n');saveEditor();}});
+['note-title','note-content','note-tags','note-folder'].forEach(id=>listen($('#'+id),'input',saveEditor));listen($('#global-search'),'input',search);listen($('#global-search'),'keydown',e=>{if(e.key==='Enter')$('#search-results button')?.click();});listen($('#graph'),'keydown',e=>{if(e.key==='Enter'&&e.target.dataset.note)openNote(e.target.dataset.note);});
+listen(document,'keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();showSearch();}if((e.metaKey||e.ctrlKey)&&e.key==='s'){e.preventDefault();if($('#editor-dialog').open)saveEditor();}if(e.altKey&&e.key.toLowerCase()==='n'){e.preventDefault();createNote();}});
+listen($('#file-input'),'change',async e=>{let imported=0;try{const additions=[],folders=new Set(state.folders);for(const file of e.target.files){if(file.size>10*1024*1024)throw Error('파일은 10MB 이하로 가져와 주세요.');const text=await file.text();if(file.name.endsWith('.json')){const data=validateVault(JSON.parse(text));data.folders.forEach(f=>folders.add(f));for(const n of data.notes)additions.push({...n,id:crypto.randomUUID()});}else if(/\.(md|markdown|txt)$/i.test(file.name)){const n=make(file.name.replace(/\.[^.]+$/,''),text,'');n.created=n.updated=Date.now();additions.push(n);}else throw Error('지원하지 않는 파일 형식입니다.');}state.notes.push(...additions);state.folders=[...folders];imported=additions.length;if(persist()){await flushVault();toast(imported+'개의 노트를 가져왔습니다.');}render();}catch(error){toast(error.message);}e.target.value='';});
+listen(window,'storage',e=>{if(e.key===KEY&&!desktop)toast('다른 창에서 변경되었습니다. 현재 기록을 백업한 뒤 새로고침하세요.');});
+listen(window,'folio:save-error',e=>toast(e.detail));
+
+// Save view state before a page reload or a main-process restart.
+const rememberUI=()=>sessionStorage.setItem('folio-ui',JSON.stringify({section,filter,sort,view,current,editorOpen:$('#editor-dialog').open,mode:$('.writing-area').dataset.mode,scroll:$('#note-content').scrollTop,start:$('#note-content').selectionStart,end:$('#note-content').selectionEnd,focus:document.activeElement?.id}));
+listen(window,'beforeunload',rememberUI);
+let restored=import.meta.hot?.data.ui;
+if(!restored){try{restored=JSON.parse(sessionStorage.getItem('folio-ui'));}catch{}}
+if(restored){({section,filter,sort,view}=restored);}
+render();
+if(restored?.editorOpen&&state.notes.some(n=>n.id===restored.current&&!n.deleted)){
+  openNote(restored.current);
+  $('.writing-area').dataset.mode=restored.mode||'split';
+  $$('#editor-modes button').forEach(b=>b.classList.toggle('active',b.dataset.mode===$('.writing-area').dataset.mode));
+  $('#note-content').setSelectionRange(restored.start||0,restored.end||0);$('#note-content').scrollTop=restored.scroll||0;
+  if(restored.focus)document.getElementById(restored.focus)?.focus({preventScroll:true});
+}
+$$('[data-sort]').forEach(b=>b.classList.toggle('selected',b.dataset.sort===sort));
+if(loadFailed)toast(loadError);
+if(desktop){
+  document.body.classList.add('desktop');
+  $('.local-badge').textContent=import.meta.hot?'Desktop · HMR':'Desktop · 로컬 파일';
+  $('.editor-footer > span:last-child').textContent='변경 사항은 이 컴퓨터의 보관함에 자동 저장됩니다';
+  $('#settings-dialog > p').textContent='노트는 이 컴퓨터의 보관함 파일에 저장됩니다.';
+  if(!$('#desktop-storage'))$('#settings-dialog').insertAdjacentHTML('beforeend','<div id="desktop-storage" class="setting-row"><div><b>데스크톱 보관함</b><p id="vault-path" style="overflow-wrap:anywhere"></p></div><button id="show-vault">폴더 보기 ↗</button></div><button id="recover-vault" hidden>미완료 저장 사본 다운로드</button><button id="clear-recovery" hidden>복구 사본 백업 후 다시 열기</button>');
+  $('#desktop-storage').hidden=false;$('#vault-path').textContent=vaultPath;
+  $('.settings-note').textContent='Folio Desktop · 웹과 같은 화면, 내 컴퓨터의 파일 저장소';
+  listen($('#show-vault'),'click',showVault);
+  const recovery=recoveryJSON();
+  if(recovery){$('#recover-vault').hidden=false;listen($('#recover-vault'),'click',()=>{download('folio-recovery-'+localDay()+'.json',recovery,'application/json');$('#clear-recovery').hidden=false;});listen($('#clear-recovery'),'click',async()=>{if(await ask('복구 파일을 저장했다면 “확인”을 입력하세요')==='확인'){acknowledgeRecovery();location.reload();}});}
+}
+if('serviceWorker'in navigator){
+  if(import.meta.hot||desktop){navigator.serviceWorker.getRegistrations().then(registrations=>{for(const registration of registrations)if(registration.active?.scriptURL.endsWith('/sw.js'))registration.unregister();}).catch(()=>{});}
+  else navigator.serviceWorker.register('./sw.js').catch(()=>{});
+}
+if(import.meta.hot){
+  import.meta.hot.accept();
+  import.meta.hot.dispose(data=>{
+    rememberUI();data.ui=JSON.parse(sessionStorage.getItem('folio-ui'));events.abort();clearTimeout(toast.timer);
+    data.uiState=state;
+  });
+}

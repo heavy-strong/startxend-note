@@ -34,6 +34,17 @@ struct NoteEditor: View {
                         TextField("태그 (쉼표로 구분)", text: Binding(get: { note.tags.joined(separator: ", ") }, set: { value in var edited = note; edited.tags = value.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "#", with: "") }; store.update(edited) })).font(.caption)
                     }
                     Picker("보기", selection: $mode) { Text("편집").tag("edit"); Text("분할").tag("split"); Text("읽기").tag("read") }.pickerStyle(.segmented).frame(maxWidth: 300)
+                    if mode == "edit", !note.links.isEmpty {
+                        Menu {
+                            ForEach(Array(Set(note.links)).sorted(), id: \.self) { title in
+                                Button(title) { store.openLink(title) }
+                            }
+                        } label: {
+                            Label("링크 열기 (\(Set(note.links).count))", systemImage: "link")
+                        }
+                        .font(.caption)
+                        .help("Mac에서는 ⌘를 누른 채 [[문서]]를 클릭해도 열 수 있습니다.")
+                    }
                 }.padding(22).disabled(note.deleted)
                 Divider()
                 if mode == "split" {
@@ -85,7 +96,16 @@ struct NoteEditor: View {
         }
     }
     private var editor: some View {
-        TextEditor(text: binding(\.content, fallback: "")).font(.system(.body, design: .monospaced)).padding(12).disabled(note?.deleted == true)
+        #if os(macOS)
+        LinkAwareTextEditor(text: binding(\.content, fallback: ""), openLink: store.openLink)
+            .padding(12)
+            .disabled(note?.deleted == true)
+        #else
+        TextEditor(text: binding(\.content, fallback: ""))
+            .font(.system(.body, design: .monospaced))
+            .padding(12)
+            .disabled(note?.deleted == true)
+        #endif
     }
     private func reader(_ note: Note) -> some View {
         ScrollView { MarkdownView(content: note.content, openLink: store.openLink, toggleTask: { index in

@@ -1,0 +1,16 @@
+body.desktop .local-badge {
+  padding: 6px 9px;
+  background: var(--soft);
+  border-radius: 7px;
+  color: var(--accent);
+}
+
+body.desktop .editor-footer {
+  background: var(--soft);
+}
+
+body.desktop #vault-path {
+  user-select: text;
+  font-family: ui-monospace, monospace;
+  font-size: 10px;
+}
