@@ -43,6 +43,12 @@ export function maskCode(content) {
   return lines.join('\n').replace(/(?<!`)(`+)(?!`)([^\n]*?[^`\n])\1(?!`)/g, blank);
 }
 
+/** Without closing `#` marks. A loop, because a regular expression takes minutes on a long run of spaces. */
+function headingText(text) {
+  const back = (end, chars) => { while (end > 1 && chars.includes(text[end - 1])) end--; return end; };
+  return text.slice(0, back(back(back(text.length, ' \t'), '#'), ' \t'));
+}
+
 const cache = new WeakMap();
 /** Parsed view of a note, recomputed only when its text changes. */
 export function info(note) {
@@ -53,10 +59,10 @@ export function info(note) {
   const masked = blank(content.slice(0, front.length)) + maskCode(content.slice(front.length));
   const links = [...masked.matchAll(LINK)].map(m => ({ target: m[2].trim(), raw: m[2], start: m.index + m[1].length + 2, embed: Boolean(m[1]) }));
   const headings = [];
-  masked.split('\n').forEach((line, index) => { const m = line.match(/^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*$/); if (m) headings.push({ line: index, level: m[1].length, text: m[2] }); });
+  masked.split('\n').forEach((line, index) => { const m = line.match(/^ {0,3}(#{1,6})[ \t]+([^ \t].*)$/); if (m) headings.push({ line: index, level: m[1].length, text: headingText(m[2]) }); });
   const property = names => front.props.filter(([key]) => names.includes(key.toLowerCase())).flatMap(([, value]) => Array.isArray(value) ? value : value.split(/[,\s]+/)).filter(Boolean);
   const tags = new Map();
-  for (const tag of [...note.tags, ...property(['tags', 'tag']), ...[...masked.matchAll(TAG)].map(m => m[2])]) {
+  for (const tag of [...note.tags, ...property(['tags', 'tag', 'folio-tags']), ...[...masked.matchAll(TAG)].map(m => m[2])]) {
     const clean = tag.replace(/^#/, '').replace(/\/+$/, '').normalize('NFC').trim();
     if (clean && !tags.has(norm(clean))) tags.set(norm(clean), clean);
   }
@@ -108,20 +114,23 @@ export const linkable = title => Boolean(title.trim()) && !/[\[\]|#^]/.test(titl
  * Headings, display names and folder prefixes are kept.
  */
 export function renameLinks(notes, note, oldTitle) {
-  const others = notes.filter(item => item !== note);
   const before = { ...note, title: oldTitle };
-  const index = buildIndex([...others, before]);
-  const changed = [];
-  for (const item of [...others, before]) {
+  return retarget([...notes.filter(item => item !== note), before], new Map([[before, { title: note.title }]])).map(change => change.note === before ? { ...change, note } : change);
+}
+/** The same for many notes at once. `notes` still have their old names; `moved` maps a note to `{ title, folder }`. */
+export function retarget(notes, moved) {
+  const index = buildIndex(notes), changed = [];
+  for (const item of notes) {
     let content = item.content;
     for (const link of [...info(item).links].reverse()) {
-      const hit = resolve(index, link.target, item);
-      if (hit.note !== before || hit.byAlias || !hit.title) continue;
+      const hit = resolve(index, link.target, item), to = moved.get(hit.note);
+      if (!to || hit.byAlias || !hit.title) continue;
       const { path } = splitTarget(link.raw, index);
-      const prefix = index.titles.has(norm(path)) ? '' : path.slice(0, path.lastIndexOf('/') + 1);
-      content = content.slice(0, link.start) + prefix + note.title.trim() + content.slice(link.start + path.length);
+      let prefix = index.titles.has(norm(path)) ? '' : path.slice(0, path.lastIndexOf('/') + 1);
+      if (prefix && to.folder !== undefined && to.folder !== hit.note.folder) prefix = to.folder && to.folder + '/';
+      content = content.slice(0, link.start) + prefix + to.title.trim() + content.slice(link.start + path.length);
     }
-    if (content !== item.content) changed.push({ note: item === before ? note : item, content });
+    if (content !== item.content) changed.push({ note: item, content });
   }
   return changed;
 }

@@ -6,6 +6,7 @@ import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/sea
 import { Annotation, Compartment, EditorSelection, EditorState, Prec, Transaction } from '@codemirror/state';
 import { drawSelection, EditorView, keymap, placeholder } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
+import { frontmatter } from './notes.js';
 import { changesBetween } from './shared/merge.js';
 
 /**
@@ -18,6 +19,14 @@ export const origin = Annotation.define();
 export function applyEdit(view, changes, source, { selection, undo = true } = {}) {
   view.dispatch({ changes, selection, annotations: [origin.of(source), Transaction.addToHistory.of(undo)], scrollIntoView: Boolean(selection) });
 }
+
+/** Where writing starts: below the properties. Text in front of them would turn them into plain text. */
+export const bodyStart = text => frontmatter(text).length;
+/** At the very end of a note that is only properties, text needs a line of its own first. */
+export const needsLine = state => {
+  const { main } = state.selection, end = state.doc.length;
+  return main.empty && main.head === end && state.doc.lines > 1 && /^---[ \t]*$/.test(state.doc.lineAt(end).text) && frontmatter(state.doc.toString()).length === end;
+};
 
 const LINK = /!?\[\[([^\[\]|\n]+)(?:\|[^\[\]\n]*)?\]\]/g;
 // Reading a link as one piece also keeps very long paragraphs fast: the parser otherwise
@@ -40,6 +49,7 @@ const korean = EditorState.phrases.of({ Find: '찾기', Replace: '바꿀 내용'
 /** `suggest(query)` returns titles for `[[`; `onChange(text, transactions)` runs for every change except external ones. */
 export function createEditor(parent, { onChange, onOpenLink, suggest }) {
   const editable = new Compartment();
+  const ownLine = view => { if (!view.state.readOnly && needsLine(view.state)) { const at = view.state.doc.length; applyEdit(view, { from: at, insert: '\n' }, { kind: 'format' }, { selection: { anchor: at + 1 } }); } };
   const linkSource = context => {
     const typed = context.matchBefore(/\[\[[^\[\]|#\n]*$/);
     if (!typed) return null;
@@ -63,6 +73,8 @@ export function createEditor(parent, { onChange, onOpenLink, suggest }) {
     keymap.of([...closeBracketsKeymap, ...searchKeymap.filter(item => item.key !== 'Mod-Alt-g'), ...historyKeymap, ...defaultKeymap.filter(item => item.key !== 'Mod-Enter' && item.key !== 'Mod-i'), indentWithTab]),
     EditorView.contentAttributes.of({ 'aria-label': '마크다운 내용', spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off' }),
     EditorView.updateListener.of(update => { if (update.docChanged && !update.transactions.every(tr => tr.annotation(origin)?.kind === 'external')) onChange(update.state.doc.toString(), update.transactions); }),
+    // Before the key arrives, so that composing Korean text is not disturbed.
+    EditorView.domEventHandlers({ keydown(event, view) { if (!event.metaKey && !event.ctrlKey && (event.key.length === 1 || event.key === 'Process')) ownLine(view); }, paste(_event, view) { ownLine(view); } }),
     EditorView.domEventHandlers({ mousedown(event, view) {
       if (!(event.metaKey || event.ctrlKey)) return false;
       const at = view.posAtCoords({ x: event.clientX, y: event.clientY });
@@ -82,7 +94,7 @@ export function createEditor(parent, { onChange, onOpenLink, suggest }) {
     get selection() { const { from, to } = view.state.selection.main; return { from, to }; },
     get readOnly() { return readOnly; },
     /** Show another note with its own undo history. */
-    show(text, { from = 0, to = from } = {}) {
+    show(text, { from = bodyStart(text), to = from } = {}) {
       const size = text.length;
       view.setState(EditorState.create({ doc: text, extensions, selection: { anchor: Math.min(from, size), head: Math.min(to, size) } }));
       readOnly = false; view.scrollDOM.scrollTop = 0;

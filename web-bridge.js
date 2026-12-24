@@ -6,12 +6,12 @@ import { folderOf, pathKey, safeName, titleOf, uniqueName } from './shared/names
 const KEY = 'folio-files-v1', LEGACY = 'folio-vault-v1';
 const empty = () => ({ files: {}, folders: [], trash: {}, starred: [] });
 export function webBridge(storage = localStorage, target = window, welcome = null) {
-  let seen = empty();
+  let seen = empty(), seq = 0; // `seq` tells the order in which versions were read or written
   const load = () => { const raw = storage.getItem(KEY); return raw ? { ...empty(), ...JSON.parse(raw) } : empty(); };
   const store = state => { storage.setItem(KEY, JSON.stringify(state)); seen = state; };
   const update = work => { const state = load(), result = work(state); store(state); return result; };
   // The text itself identifies a version; localStorage is small enough for that.
-  const view = (path, file) => ({ path, title: titleOf(path), folder: folderOf(path), text: file.text, hash: 'h' + file.text, created: file.created, updated: file.updated, readonly: '', record: file.record });
+  const view = (path, file) => ({ path, title: titleOf(path), folder: folderOf(path), text: file.text, hash: 'h' + file.text, created: file.created, updated: file.updated, readonly: '', seq: ++seq, record: file.record });
   const slim = record => { if (!record) return undefined; const { text, ...rest } = record; return rest; }; // The text is stored right next to it.
   const free = (state, folder, title) => { const used = new Set(Object.keys(state.files).map(pathKey)), at = name => (folder ? folder + '/' : '') + name + '.md'; return at(uniqueName(safeName(title), name => used.has(pathKey(at(name))))); };
   const convert = vault => { const plan = planConversion(validateVault(vault)), state = empty(); for (const file of plan.files) { state.files[file.path] = file; if (file.star) state.starred.push(file.path); } plan.trash.forEach(file => { state.trash[crypto.randomUUID()] = { ...file, deletedAt: file.updated }; }); state.folders = plan.folders; return state; };
@@ -24,7 +24,7 @@ export function webBridge(storage = localStorage, target = window, welcome = nul
       const state = seen = load();
       return { root: 'browser', name: '브라우저 보관함', notes: Object.entries(state.files).map(([path, file]) => view(path, file)), folders: state.folders, starred: state.starred, trash: Object.entries(state.trash).map(([id, file]) => ({ ...view(file.path, file), id, deletedAt: file.deletedAt })) };
     },
-    async save(path, text, baseHash, record) { const state = load(), file = state.files[path]; if (!file) return { missing: true }; if ('h' + file.text !== baseHash) return { conflict: true, file: view(path, file) }; file.text = text; file.record = slim(record) ?? file.record; file.updated = Date.now(); store(state); return { hash: 'h' + text, updated: file.updated }; },
+    async save(path, text, baseHash, record) { const state = load(), file = state.files[path]; if (!file) return { missing: true }; if ('h' + file.text !== baseHash) return { conflict: true, file: view(path, file) }; file.text = text; file.record = slim(record) ?? file.record; file.updated = Date.now(); store(state); return { hash: 'h' + text, updated: file.updated, seq: ++seq }; },
     async saveRecord(path, record) { return update(state => { if (!state.files[path]) return { missing: true }; if (state.files[path].text === record.text) state.files[path].record = slim(record); return {}; }); },
     async create(folder, title, text, dates = {}) { return update(state => { const path = free(state, folder, title), now = Date.now(); state.files[path] = { text, created: dates.created ?? now, updated: dates.updated ?? now, record: slim(dates.record) }; return view(path, state.files[path]); }); },
     async move(path, folder, title) { return update(state => { const next = (folder ? folder + '/' : '') + (title ?? titleOf(path)) + '.md'; if (next === path) return { path }; if (Object.keys(state.files).some(other => other !== path && pathKey(other) === pathKey(next))) throw new Error('같은 이름의 노트가 이미 있습니다.'); state.files[next] = state.files[path]; delete state.files[path]; return { path: next }; }); },

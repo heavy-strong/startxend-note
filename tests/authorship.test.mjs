@@ -83,6 +83,6 @@ test('비율, 속성, 종류별 글', () => {
   assert.deepEqual(shares(text, value.runs), { count: { m: 1, a: 2, q: 0, u: 0 }, total: 3 }); assert.equal(onlyKind(text, value.runs, 'a'), 'AI');
   const apply = (source, runs) => { const change = propertyChange(source, runs); return change ? source.slice(0, change.from) + change.insert + source.slice(change.to) : source; };
   assert.equal(apply(text, value.runs), '---\na: b\nauthorship: mixed\n---\n내 AI'); assert.equal(apply('AI', [[2, 'a']]), '---\nauthorship: ai\n---\nAI');
-  assert.equal(apply('내 글', [[3, 'm']]), '내 글'); assert.equal(apply('---\nauthorship: human\n---\n가나', [[26, 'u'], [1, 'm']]), '---\nauthorship: mixed\n---\n가나');
+  assert.equal(apply('내 글', [[3, 'm']]), '내 글'); assert.equal(apply('---\nauthorship: human\n---\n가나', [[26, 'u'], [1, 'm'], [1, 'u']]), '---\nauthorship: mixed\n---\n가나');
   assert.equal(apply('---\nauthorship: 홍길동\n---\nAI', [[23, 'u'], [2, 'a']]), '---\nauthorship: 홍길동\n---\nAI'); assert.equal(propertyFor('', []), null);
 });

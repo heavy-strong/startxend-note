@@ -30,7 +30,7 @@ test('밖에서 바뀐 글은 출처 모름이 되고, 뒤늦게 온 기록이 �
   const text = '처음\n내 글\n다른 앱의 AI 글'; put(root, '가.md', text); assert.ok(await until(() => note('가').content === text)); assert.equal(shown(store, note('가')), 'u:처음\n|m:내 글|u:\n다른 앱의 AI 글');
   await store.flush(); await sleep(100);
   // Their record claims everything is 내 글 except the new part, which is AI.
-  put(root, '.folio/authorship/가.json', JSON.stringify({ version: 1, hash: textHash(text), text, runs: [[7, 'me'], [text.length - 7, 'ai', 'x']], origins: { x: ai } }));
+  put(root, '.folio/authorship/가.json', JSON.stringify({ version: 1, hash: textHash(text), text, runs: [[6, 'me'], [text.length - 6, 'ai', 'x']], origins: { x: ai } }));
   assert.ok(await until(() => shown(store, note('가')).includes('a:다른 앱의 AI 글') || shown(store, note('가')).includes('|a:'))); assert.equal(shown(store, note('가')), 'm:처음\n내 글|a:\n다른 앱의 AI 글');
   put(root, '.folio/authorship/가.json', JSON.stringify({ version: 1, hash: textHash(text), text, runs: [[text.length, 'me']], origins: {} })); await sleep(400);
   assert.equal(shown(store, note('가')), 'm:처음\n내 글|a:\n다른 앱의 AI 글');
@@ -48,7 +48,7 @@ test('기록은 이름 변경, 이동, 휴지통, 복원, 밖에서 한 이름 �
 test('충돌 사본과 이전 버전에도 출처가 남는다', async t => {
   const root = tempFolder(t); put(root, '가.md', '첫 줄'); const { store, note } = await openStore(t, root); add(store, note('가'), ' AI 글', 'a:x', { ...ai, text: ' AI 글' }); store.edit(note('가'), note('가').content + '\n끝'); await store.flush();
   const saved = get(root, '가.md'); store.edit(note('가'), saved.replace('첫 줄', '내가 바꾼')); fs.writeFileSync(path.join(root, '가.md'), saved.replace('첫 줄', '남이 바꾼')); await store.flush();
-  const copy = store.notes.find(item => item.title.includes('충돌')); assert.match(shown(store, copy), /u:남이 바꾼.*\|a: AI 글\|/s); assert.ok(has(root, copy.path.slice(0, -3)));
+  const copy = store.notes.find(item => item.title.includes('충돌')); assert.match(shown(store, copy), /남이 바꾼\|a: AI 글\|/); assert.ok(has(root, copy.path.slice(0, -3)));
   // Put today's first version back by hand.
   const day = fs.readdirSync(path.join(root, '.folio/history'))[0]; assert.equal(get(root, `.folio/history/${day}/가.md`), '첫 줄');
 });
@@ -81,7 +81,7 @@ test('속성은 AI 글이 있는 노트를 저장할 때만 바꾸고, 링크 �
 test('강제 종료 뒤 복구한 글도 출처를 유지한다', async t => {
   const root = tempFolder(t); put(root, '가.md', '글'); let saved = []; const journal = { read: () => saved, write: (_root, list) => { saved = JSON.parse(JSON.stringify(list)); }, clear: () => { saved = []; } };
   const first = await openStore(t, root, { journal }); add(first.store, first.note('가'), ' 내 글', 'm'); add(first.store, first.note('가'), ' AI', 'a:x', ai); first.store.writeJournal(); first.store.stopTimers(); await first.vault.close();
-  const { store, note } = await openStore(t, root, { journal }); assert.match(shown(store, note('가')), /u:글\|m: 내 글\|a: AI$/);
+  const { store, note } = await openStore(t, root, { journal }); assert.match(shown(store, note('가')), /\n글\|m: 내 글\|a: AI$/);
 });
 
 test('노트 6,000개: 기능을 켜도 고치지 않은 파일은 바이트까지 같다', { timeout: 60_000 }, async t => {

@@ -16,7 +16,7 @@ export async function openStore(t, root, { journal } = {}) {
   for (const name of ['open', 'save', 'saveRecord', 'create', 'move', 'mkdir', 'trash', 'restore', 'purge', 'setStarred']) bridge[name] = async (...args) => structuredClone(await vault[name](...args));
   const store = new NoteStore(bridge, { notice: text => notices.push(text), text: (note, text) => texts.push([note.path, text]) }, { journal });
   const recovered = await store.load();
-  t.after(() => vault.close());
+  t.after(() => { store.stopTimers(); store.schedule = () => {}; return vault.close(); }); // Otherwise it keeps trying to save into the deleted folder.
   return { store, vault, bridge, errors, notices, texts, recovered, note: title => store.notes.find(note => note.title === title && !note.deleted) };
 }
 export const files = root => fs.readdirSync(root, { recursive: true }).filter(name => name.endsWith('.md') && !name.split('/').some(part => part.startsWith('.')));

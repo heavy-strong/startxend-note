@@ -1,13 +1,16 @@
 // Notes in memory and their files. Every disk operation runs one after another, and
 // text that did not come from us is merged, never overwritten.
 import { adopt, confirmation, declared, fill, follow, fromRecord, kindOf, lengthOf, newId, overlay, paint, propertyChange, reversed, splice, toRecord, UNKNOWN } from './authorship/core.js';
-import { distance, merge3 } from './shared/merge.js';
+import { changesBetween, distance, merge3 } from './shared/merge.js';
 import { invalidTitle, pathKey } from './shared/names.js';
 
 const SAVE_DELAY = 400, MAX_DELAY = 2000, RETRY = 5000;
 const RECENT = 10_000;      // How long an older version may still be what another app started from.
 export const BUSY = 6000;   // Obsidian saves about every 2 s while typing; three times that means it stopped.
 const TYPING = 3000;
+const EMPTY_WAIT = 3000;    // An emptied file is usually filled again well before this.
+/** Does going from one text to the other lose anything? */
+const removes = (from, to) => changesBetween(from, to).some(change => change.to > change.from);
 
 export class NoteStore {
   /**
@@ -19,6 +22,7 @@ export class NoteStore {
     this.bridge = bridge; this.now = now; this.journal = journal;
     this.on = { text() {}, marks() {}, settled: () => true, list() {}, status() {}, notice() {}, ...on };
     this.notes = []; this.folders = []; this.records = new Map(); this.queue = Promise.resolve(); this.count = 0;
+    this.kept = []; // journal entries that could not be brought back yet
     bridge.onChange(change => this.enqueue(() => this.external(change)).catch(error => this.on.status('error', error)));
   }
   enqueue(work) { const run = this.queue.then(work); this.queue = run.catch(() => {}); return run; }
@@ -27,8 +31,8 @@ export class NoteStore {
   add(file, { deleted = false } = {}) {
     const note = { id: deleted ? file.id : 'n' + ++this.count, path: file.path, title: file.title, folder: file.folder, content: file.text, tags: [], star: false, created: file.created, updated: deleted ? file.deletedAt : file.updated, deleted, readonly: file.readonly };
     this.notes.push(note);
-    // `base` is the text on disk as we last saw it; `recent` holds what our own saves replaced.
-    this.records.set(note.id, { hash: file.hash, base: file.text, recent: [], typedAt: 0, externalAt: 0, stored: file.record, marks: null, savedMarks: null });
+    // `base` is the text on disk as we last saw it; `recent` holds what our own saves replaced; `past` the hashes of all earlier versions.
+    this.records.set(note.id, { hash: file.hash, base: file.text, format: file.format, seq: file.seq ?? 0, recent: [], past: [], emptied: null, before: null, typedAt: 0, externalAt: 0, stored: file.record, marks: null, savedMarks: null });
     return note;
   }
   /** A note we just wrote together with its record. */
@@ -36,7 +40,7 @@ export class NoteStore {
   async load() {
     const vault = await this.bridge.open();
     this.root = vault.root; this.name = vault.name; this.folders = vault.folders;
-    this.notes = []; this.records.clear();
+    this.notes = []; this.kept = []; this.records.clear();
     const starred = new Set(vault.starred.map(pathKey));
     for (const file of vault.notes) this.add(file).star = starred.has(pathKey(file.path));
     for (const item of vault.trash) this.add(item, { deleted: true });
@@ -50,20 +54,32 @@ export class NoteStore {
     for (const entry of this.journal?.read(this.root) ?? []) {
       const note = this.byPath(entry.path);
       const kept = entry.record && fromRecord(entry.record, entry.text);
-      if (note?.content === entry.text) { if (kept) { this.setMarks(note, adopt(kept, entry.text, this.marksOf(note), entry.text)); this.schedule(); } continue; }
-      count++;
-      if (!note) { const marks = kept ?? declared(entry.text, { property: 'ai' }); this.addWith(await this.bridge.create(...split(entry.path), entry.text, { record: toRecord(marks, entry.text) }), marks); continue; }
-      const { text, conflict } = merge3(entry.base, entry.text, note.content);
-      if (conflict) await this.keepCopy(note, note.content);
-      const disk = this.marksOf(note);
-      this.setMarks(note, kept ? adopt(follow(kept, entry.text, text), text, disk, note.content) : follow(disk, note.content, text));
-      note.content = text; this.schedule();
+      if (note && !note.readonly && note.content === entry.text) { if (kept) { this.setMarks(note, adopt(kept, entry.text, this.marksOf(note), entry.text)); this.schedule(); } continue; }
+      try {
+        if (!note) { const marks = kept ?? declared(entry.text, { property: 'ai' }); this.addWith(await this.bridge.create(...split(entry.path), entry.text, { record: toRecord(marks, entry.text) }), marks); }
+        else if (note.readonly) await this.keepCopy(note, entry.text, 'journal', kept);
+        else {
+          const { text, conflict } = merge3(entry.base, entry.text, note.content);
+          // The file may have been saved after this entry was written; then the entry is the old text.
+          if (conflict && entry.at < note.updated) await this.keepCopy(note, entry.text, 'journal', kept);
+          else {
+            if (conflict) await this.keepCopy(note, note.content);
+            const disk = this.marksOf(note);
+            this.setMarks(note, kept ? adopt(follow(kept, entry.text, text), text, disk, note.content) : follow(disk, note.content, text));
+            note.content = text;
+          }
+        }
+        count++;
+      } catch (error) { this.kept.push(entry); this.on.status('error', error); }
     }
-    if (count) await this.enqueue(() => this.saveDirty());
-    else this.journal?.clear(this.root);
+    // A note that still cannot be written stays unsaved and is tried again; the others must open.
+    if (count) await this.enqueue(() => this.saveDirty()).catch(() => {});
+    else this.settleJournal();
     return count;
   }
-  byPath(path) { const key = pathKey(path); return this.notes.find(note => !note.deleted && pathKey(note.path) === key); }
+  exactly(path) { return this.notes.find(note => !note.deleted && note.path === path); }
+  /** Some disks keep `x.md` and `X.md` apart, so the exact name comes first. */
+  byPath(path) { const key = pathKey(path); return this.exactly(path) ?? this.notes.find(note => !note.deleted && pathKey(note.path) === key); }
 
   // ── Authorship ───────────────────────────────────────────────────────────
   /** Who wrote what in a note. Worked out when first needed: most notes are never looked at. */
@@ -166,19 +182,29 @@ export class NoteStore {
   /** Resolves when every edit so far is on disk, rejects if it cannot be. */
   async flush() { this.stopTimers(); await this.enqueue(() => this.saveDirty()); }
   async saveDirty() {
-    try {
-      for (let dirty; (dirty = this.notes.filter(note => this.isUnsaved(note))).length;) {
-        this.writeJournal(dirty);
-        for (const note of dirty) await this.saveNote(note);
-      }
-      this.journal?.clear(this.root); this.on.status('saved');
-    } catch (error) { this.on.status('error', error); this.stopTimers(); this.timer = setTimeout(() => this.schedule(0), RETRY); throw error; }
+    const failed = new Map(); // One note that cannot be written must not hold back the others.
+    for (let dirty; (dirty = this.notes.filter(note => this.isUnsaved(note) && !failed.has(note))).length;) {
+      this.writeJournal();
+      for (const note of dirty) try { await this.saveNote(note); } catch (error) { failed.set(note, error); }
+    }
+    if (!failed.size) { this.settleJournal(); this.on.status('saved'); return; }
+    this.writeJournal();
+    const [[note, cause]] = failed;
+    const error = new Error(`“${note.title}”${failed.size > 1 ? ` 외 ${failed.size - 1}개` : ''}: ${cause.message}${this.unprotected ? ' 임시 보관도 하지 못했습니다. 저장될 때까지 창을 닫지 마세요.' : ''}`, { cause });
+    this.on.status('error', error); this.stopTimers(); this.timer = setTimeout(() => this.schedule(0), RETRY); throw error;
   }
   /** Remember unsaved text outside the files. Synchronous, so it also works while the page closes. */
-  writeJournal(notes = this.notes.filter(note => this.isUnsaved(note))) { this.journal?.write(this.root, notes.map(note => ({ path: note.path, base: this.record(note).base, text: note.content, record: { ...toRecord(this.marksOf(note), note.content), text: undefined } }))); }
+  writeJournal() {
+    const dirty = this.notes.filter(note => this.isUnsaved(note)).map(note => ({ path: note.path, base: this.record(note).base, text: note.content, at: this.now(), record: { ...toRecord(this.marksOf(note), note.content), text: undefined } }));
+    try { this.journal?.write(this.root, [...this.kept, ...dirty]); this.unprotected = false; } catch { this.unprotected = true; }
+  }
+  /** Everything is on disk, except entries that could not be brought back at the start. */
+  settleJournal() { if (this.kept.length) this.writeJournal(); else this.journal?.clear(this.root); }
   async saveNote(note) {
-    for (let attempt = 0; attempt < 20 && this.isUnsaved(note); attempt++) {
-      const record = this.record(note);
+    const record = this.record(note);
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if (record.emptied?.settled) Object.assign(record, { base: '', hash: record.emptied.hash, emptied: null });
+      if (!this.isUnsaved(note)) return;
       if (!this.isDirty(note)) {
         const { marks } = record, result = await this.bridge.saveRecord(note.path, toRecord(marks, note.content));
         if (result.record) { this.absorbRecord(note, result.record); continue; }
@@ -189,15 +215,20 @@ export class NoteStore {
       this.updateProperty(note);
       const text = note.content, marks = this.marksOf(note);
       const result = await this.bridge.save(note.path, text, record.hash, toRecord(marks, text));
-      if (result.conflict) { await this.absorb(note, result.file); continue; }
+      if (result.conflict) {
+        await this.absorb(note, result.file);
+        const state = record.emptied; // Give whoever is writing the file time to finish.
+        if (state && !state.settled) { if (++state.tries < 9) await new Promise(resolve => setTimeout(resolve, 250)); else state.settled = true; }
+        continue;
+      }
       if (result.missing) {
-        const file = await this.bridge.create(note.folder, note.title, text, { record: toRecord(marks, text) });
-        Object.assign(record, { hash: file.hash, base: file.text, recent: [], savedMarks: marks, stored: {} }); this.place(note, file.path);
+        const file = await this.bridge.create(note.folder, note.title, text, { format: record.format, record: toRecord(marks, text) });
+        Object.assign(record, { hash: file.hash, seq: file.seq ?? record.seq, base: file.text, recent: [], emptied: null, savedMarks: marks, stored: {} }); this.place(note, file.path);
         this.on.notice(`“${note.title}” 파일이 사라져서 다시 만들었습니다.`); this.on.list();
         return;
       }
       record.recent.push({ text: record.base, at: this.now() });
-      record.base = text; record.hash = result.hash; record.stored = {};
+      this.replaced(record); record.base = text; record.hash = result.hash; record.seq = result.seq ?? record.seq; record.stored = {};
       if (result.record) { this.absorbRecord(note, result.record); if (record.marks === marks) record.savedMarks = null; } else record.savedMarks = marks;
     }
     if (this.isDirty(note)) throw new Error(`“${note.title}” 노트가 계속 바뀌어 저장하지 못했습니다.`);
@@ -211,40 +242,97 @@ export class NoteStore {
    */
   async absorb(note, file, { late = false } = {}) {
     const record = this.record(note), theirs = file.text;
-    if (!late && file.hash === record.hash) return;
-    if (file.readonly) { this.marksOf(note); if (this.isDirty(note)) await this.keepCopy(note, note.content); Object.assign(note, { readonly: file.readonly, content: '' }); this.setMarks(note, { runs: [], origins: {} }); Object.assign(record, { base: '', hash: file.hash }); this.on.text(note, '', file.readonly); return; }
+    if (late && file.readonly) { this.on.notice(`“${note.title}” 노트에 다른 앱이 읽을 수 없는 내용을 썼습니다. 지금 내용은 그대로입니다.`); return; }
+    if (!late) {
+      // Reported before our last save, which has already taken it in.
+      if (file.seq < record.seq) return;
+      record.seq = file.seq ?? record.seq;
+      if (file.hash === record.hash) { record.emptied = null; return; }
+      if (theirs === '' && !file.readonly && !note.readonly && record.base !== '') { this.emptied(note, file); return; }
+      record.emptied = null;
+    }
     record.recent = record.recent.filter(item => this.now() - item.at < RECENT);
-    const candidates = [...record.recent.map(item => item.text), record.base];
-    const ancestor = candidates.reduce((best, text) => { const away = distance(text, theirs); return !best || away < best.away ? { text, away } : best; }, null).text;
+    if (file.readonly) {
+      const marks = this.marksOf(note), unsaved = this.isDirty(note);
+      if (unsaved) await this.keepCopy(note, note.content);
+      // Its origins are needed when the text comes back, and what we saved a moment ago may be missing from it.
+      if (!note.readonly) record.before = { text: note.content, marks, recent: !unsaved && record.recent.length > 0 };
+      Object.assign(note, { readonly: file.readonly, content: '' }); this.setMarks(note, { runs: [], origins: {} }); Object.assign(record, { base: '', hash: file.hash, recent: [] });
+      this.on.text(note, '', file.readonly); return;
+    }
+    if (note.readonly && !late) {
+      // The empty text shown meanwhile was never anybody's edit, so there is nothing to merge.
+      const { before } = record; record.before = null;
+      this.accept(note, file); note.content = theirs;
+      this.setMarks(note, before ? overlay(follow(before.marks, before.text, theirs), declared(theirs, { property: false })) : declared(theirs));
+      this.on.text(note, theirs);
+      if (before?.recent && removes(before.text, theirs)) await this.keepCopy(note, before.text, 'back', before.marks);
+      return;
+    }
+    let ancestor = null;
+    if (record.recent.length && (file.earlier || record.past.includes(file.hash))) {
+      // Exactly an earlier version: somebody went back to it on purpose. It wins, ours is kept next to it.
+      if (late) { await this.keepCopy(note, theirs); return; }
+      await this.keepCopy(note, note.content, 'back'); ancestor = record.base;
+    }
+    ancestor ??= [...record.recent.map(item => item.text), record.base].reduce((best, text) => { const away = distance(text, theirs); return !best || away < best.away ? { text, away } : best; }, null).text;
     let merged = merge3(ancestor, note.content, theirs);
-    if (merged.conflict) {
+    // Repeating our last edit on their text must not take anything out of it silently.
+    if (merged.conflict || (ancestor !== record.base && removes(theirs, merged.text))) {
       // Their text is safe in its own file before anything replaces it. Then merge again:
       // typing may have continued meanwhile.
       await this.keepCopy(note, theirs);
       merged = merge3(ancestor, note.content, theirs);
     }
-    const { text } = merged, marks = follow(this.marksOf(note), note.content, text);
-    // Whoever follows the notation has already said which part is AI.
-    this.setMarks(note, overlay(marks, declared(text, { property: false })));
-    if (!late) { record.base = theirs; record.hash = file.hash; note.updated = file.updated; note.readonly = ''; }
+    if (!late) {
+      if (ancestor === record.base) record.recent = []; // They have seen our last save; later changes are meant.
+      this.accept(note, file);
+    }
     record.externalAt = this.now();
-    note.content = text; this.on.text(note, text);
+    // Whoever follows the notation has already said which part is AI.
+    this.setMarks(note, overlay(follow(this.marksOf(note), note.content, merged.text), declared(merged.text, { property: false })));
+    note.content = merged.text; this.on.text(note, merged.text);
     if (this.isDirty(note)) this.schedule();
   }
-  async keepCopy(note, text) {
+  /** The file now holds this version. */
+  accept(note, file) {
+    const record = this.record(note);
+    this.replaced(record); Object.assign(record, { base: file.text, hash: file.hash, format: file.format, externalAt: this.now() });
+    note.updated = file.updated; note.readonly = '';
+  }
+  replaced(record) { if (record.hash) record.past = [...record.past.slice(-99), record.hash]; }
+  /**
+   * Other programs empty a file before they write it, and a slow disk can keep it that way for a
+   * while. The text stays here; the file is written again only if the user goes on with the note.
+   */
+  emptied(note, file) {
+    const record = this.record(note); record.externalAt = this.now();
+    if (record.emptied) return;
+    const state = record.emptied = { hash: file.hash, settled: false, tries: 0 };
+    setTimeout(() => {
+      if (record.emptied !== state || this.records.get(note.id) !== record) return;
+      state.settled = true; this.on.notice(`다른 앱이 “${note.title}” 파일을 비웠습니다. 여기에는 이전 내용이 남아 있습니다. 노트를 고치면 다시 저장합니다.`);
+    }, EMPTY_WAIT).unref?.();
+  }
+  async keepCopy(note, text, reason = 'conflict', marks = null) {
     const time = new Date(this.now()), pad = value => String(value).padStart(2, '0');
     const title = `${note.title} (충돌 ${time.getFullYear()}-${pad(time.getMonth() + 1)}-${pad(time.getDate())} ${pad(time.getHours())}${pad(time.getMinutes())})`;
-    const marks = overlay(follow(this.marksOf(note), note.content, text), declared(text, { property: false }));
-    this.addWith(await this.bridge.create(note.folder, title, text, { record: toRecord(marks, text) }), marks);
-    this.on.list(); this.on.notice(`같은 줄이 다른 앱에서도 바뀌었습니다. 그 내용을 “${title}”에 따로 보관했습니다.`);
+    marks ??= overlay(follow(this.marksOf(note), note.content, text), declared(text, { property: false }));
+    const copy = this.addWith(await this.bridge.create(note.folder, title, text, { record: toRecord(marks, text) }), marks);
+    this.on.list(); this.on.notice({
+      conflict: `같은 줄이 다른 앱에서도 바뀌었습니다. 그 내용을 “${copy.title}”에 따로 보관했습니다.`,
+      back: `다른 앱이 이전 내용으로 되돌렸습니다. 되돌리기 전 내용을 “${copy.title}”에 따로 보관했습니다.`,
+      journal: `지난번에 저장하지 못한 내용을 “${copy.title}”에 보관했습니다.`,
+    }[reason]);
   }
   async external({ changed = [], added = [], removed = [], renamed = [], late = [], folders = null, records = [] }) {
     for (const { from, to } of renamed) { const note = this.byPath(from); if (note) { this.place(note, to); this.on.text(note, note.content); } }
     if (renamed.length) await this.saveStars();
     for (const file of late) { const note = this.byPath(file.path); if (note) await this.absorb(note, file, { late: true }); else this.add(await this.bridge.create(file.folder, file.title, file.text)); }
-    for (const file of [...changed, ...added]) { const note = this.byPath(file.path); if (note) await this.absorb(note, file); else this.add(file); }
+    for (const file of changed) { const note = this.byPath(file.path); if (note) await this.absorb(note, file); else this.add(file); }
+    for (const file of added) { const note = this.exactly(file.path); if (note) await this.absorb(note, file); else this.add(file); }
     for (const path of removed) {
-      const note = this.byPath(path);
+      const note = this.exactly(path);
       if (!note) continue;
       if (this.isDirty(note)) { this.schedule(); continue; } // Saving creates it again.
       this.forget(note); this.on.text(note, null);
