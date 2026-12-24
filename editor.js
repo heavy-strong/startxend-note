@@ -3,11 +3,12 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirro
 import { HighlightStyle, indentUnit, syntaxHighlighting } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
-import { Compartment, EditorSelection, EditorState, Prec, Transaction } from '@codemirror/state';
-import { drawSelection, EditorView, keymap, placeholder } from '@codemirror/view';
+import { Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, Transaction } from '@codemirror/state';
+import { Decoration, drawSelection, EditorView, keymap, placeholder, WidgetType } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
-import { authorship, marks, origin, setMarks } from './authorship/extension.js';
+import { authorship, marks, origin, setMarks, shownMarks } from './authorship/extension.js';
 import { edits } from './authorship/core.js';
+import { dressed } from './growth.js';
 import { frontmatter } from './notes.js';
 
 /** The only way the app itself changes text. Typing and pasting go through CodeMirror directly. */
@@ -49,11 +50,46 @@ const frontLength = ({ doc }) => {
   return length;
 };
 
+// ── Folded AI text (docs/growth.md) ────────────────────────────────────────
+// Folding only changes the display. `parts` are the folded ranges, `pieces` the states of AI text.
+export const setLayer = StateEffect.define(), unfold = StateEffect.define();
+class Fold extends WidgetType {
+  constructor(size) { super(); this.size = size; }
+  eq(other) { return other.size === this.size; }
+  toDOM(view) {
+    const button = document.createElement('button'); button.type = 'button'; button.className = 'ai-fold'; button.textContent = `접어 둔 AI 글 ${this.size}자`; button.title = '눌러서 펼치기'; button.setAttribute('aria-label', `접어 둔 AI 글 ${this.size}자, 펼치기`);
+    button.addEventListener('mousedown', event => event.preventDefault()); button.addEventListener('click', () => view.dispatch({ effects: unfold.of(null) })); return button;
+  }
+  ignoreEvent() { return true; }
+}
+const moved = (list, changes) => list.map(item => ({ ...item, from: changes.mapPos(item.from, 1), to: changes.mapPos(item.to, -1) })).filter(item => item.to > item.from);
+const layerOf = (parts, pieces, doc) => ({ parts, pieces, folds: Decoration.set(parts.map(({ from, to }) => Decoration.replace({ widget: new Fold(doc.sliceString(from, to).replace(/\s/g, '').length) }).range(from, to))) });
+export const layer = StateField.define({
+  create: state => layerOf([], [], state.doc),
+  update(value, tr) {
+    if (tr.docChanged && (value.parts.length || value.pieces.length)) value = layerOf(moved(value.parts, tr.changes), moved(value.pieces, tr.changes), tr.newDoc);
+    for (const effect of tr.effects) { if (effect.is(setLayer)) value = layerOf(effect.value.parts, effect.value.pieces, tr.newDoc); if (effect.is(unfold)) value = layerOf([], value.pieces, tr.newDoc); }
+    return value;
+  },
+  provide: field => [EditorView.decorations.from(field, value => value.folds), EditorView.atomicRanges.of(view => view.state.field(field).folds)],
+});
+/** Text that cannot be seen must not be deleted by a key: it is unfolded instead. A jump into it unfolds it too. */
+export const guard = EditorState.transactionFilter.of(tr => {
+  const { parts } = tr.startState.field(layer); if (!parts.length) return tr;
+  if (tr.docChanged && !tr.annotation(origin)) {
+    let touched = false; tr.changes.iterChangedRanges((from, to) => { if (parts.some(part => from < part.to && to > part.from)) touched = true; });
+    if (touched) return { effects: unfold.of(null) };
+  }
+  const at = tr.selection?.main; if (!at) return tr;
+  const now = tr.docChanged ? moved(parts, tr.changes) : parts;
+  return now.some(part => [at.from, at.to].some(end => end > part.from && end < part.to)) ? [tr, { effects: unfold.of(null) }] : tr;
+});
+
 /**
  * `suggest(query)` returns titles for `[[`; `onChange(text, marks)` runs for every change of text or origin
  * except external ones; `onPaste(id, text)` when text of unknown origin arrives.
  */
-export function createEditor(parent, { onChange, onOpenLink, suggest, onPaste }) {
+export function createEditor(parent, { onChange, onOpenLink, suggest, onPaste, onUnfold, onSelect, label = '마크다운 내용', hint = '여기에 쓰세요. [[ 를 입력하면 노트를 연결합니다.' }) {
   const editable = new Compartment();
   const ownLine = view => { if (!view.state.readOnly && needsLine(view.state)) { const at = view.state.doc.length; applyEdit(view, { from: at, insert: '\n' }, { kind: 'format' }, { selection: { anchor: at + 1 } }); } };
   const linkSource = context => {
@@ -73,13 +109,14 @@ export function createEditor(parent, { onChange, onOpenLink, suggest, onPaste })
   const extensions = [
     history(), drawSelection(), EditorView.lineWrapping, indentUnit.of('\t'), EditorState.tabSize.of(4), EditorState.allowMultipleSelections.of(true), korean,
     markdown({ base: markdownLanguage, addKeymap: true, extensions: wikiSyntax }), syntaxHighlighting(colors), closeBrackets(), highlightSelectionMatches(), search({ top: true }),
-    autocompletion({ override: [linkSource], defaultKeymap: false, icons: false, interactionDelay: 0 }), placeholder('여기에 쓰세요. [[ 를 입력하면 노트를 연결합니다.'),
+    autocompletion({ override: [linkSource], defaultKeymap: false, icons: false, interactionDelay: 0 }), placeholder(hint),
     // Suggestions that are not on the screen must not swallow the Escape that closes the note.
     Prec.highest(keymap.of([{ key: 'Escape', run: view => { if (!view.dom.querySelector('.cm-tooltip-autocomplete')) closeCompletion(view); return false; } }, ...completionKeymap])),
     keymap.of([...closeBracketsKeymap, ...searchKeymap.filter(item => item.key !== 'Mod-Alt-g'), ...historyKeymap, ...defaultKeymap.filter(item => item.key !== 'Mod-Enter' && item.key !== 'Mod-i'), indentWithTab]),
-    EditorView.contentAttributes.of({ 'aria-label': '마크다운 내용', spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off' }),
+    EditorView.contentAttributes.of({ 'aria-label': label, spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off' }),
     EditorView.updateListener.of(update => { const value = update.state.field(marks); if ((update.docChanged || value !== update.startState.field(marks)) && !update.transactions.every(tr => tr.annotation(origin)?.kind === 'external')) onChange(update.state.doc.toString(), value); }),
-    authorship({ onPaste, skip: frontLength }),
+    authorship({ onPaste, skip: frontLength }), layer, guard, shownMarks.compute([marks, layer], state => dressed(state.field(marks), state.field(layer).pieces)),
+    EditorView.updateListener.of(update => { if (update.transactions.some(tr => tr.effects.some(effect => effect.is(unfold)))) onUnfold?.(); if (update.selectionSet) onSelect?.(); }),
     // Before the key arrives, so that composing Korean text is not disturbed.
     EditorView.domEventHandlers({ keydown(event, view) { if (!event.metaKey && !event.ctrlKey && (event.key.length === 1 || event.key === 'Process')) ownLine(view); }, paste(_event, view) { ownLine(view); } }),
     EditorView.domEventHandlers({ mousedown(event, view) {
@@ -105,6 +142,11 @@ export function createEditor(parent, { onChange, onOpenLink, suggest, onPaste })
       const size = text.length;
       view.setState(EditorState.create({ doc: text, extensions: [marks.init(() => value), extensions], selection: { anchor: Math.min(from, size), head: Math.min(to, size) } }));
       readOnly = false; view.scrollDOM.scrollTop = 0;
+    },
+    /** What to fold and which AI text was checked. Nothing happens if it is already shown like this. */
+    layer(parts, pieces) {
+      const now = view.state.field(layer), same = (a, b, keys) => a.length === b.length && a.every((item, i) => keys.every(key => item[key] === b[i][key]));
+      if (!same(now.parts, parts, ['from', 'to']) || !same(now.pieces, pieces, ['from', 'to', 'mark', 'state'])) view.dispatch({ effects: setLayer.of({ parts, pieces }) });
     },
     setReadOnly(value) { if (value !== readOnly) { readOnly = value; view.dispatch({ effects: editable.reconfigure(value ? locked : []) }); } },
     /** Bring in text from another program. The caret, selection and own undo steps stay where they are. */

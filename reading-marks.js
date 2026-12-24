@@ -1,6 +1,6 @@
 // Shows in the rendered note who wrote what. The renderer knows line numbers, not characters, so the
 // text of each block is looked up in its source lines. Where that fails, the text is 출처 모름.
-import { describe, editedSentences, kindOf, MINE, UNKNOWN } from './authorship/core.js';
+import { describe, editedSentences, kindOf, MINE, originOf, UNKNOWN } from './authorship/core.js';
 
 export const NAMES = { m: 'me', a: 'ai', q: 'quote', u: 'unknown' };
 export const MARKUP = /^(?:[\s>*_~`=[\]()#+\-.:|\\!<]|\d+[.)]|\[[ xX]\]|\[![\w-]+\][+-]?)*$/; // What may lie between two pieces of visible text
@@ -87,7 +87,7 @@ export function readingMarks(state) {
 const whole = from => from.length && from.every(([, mark]) => mark === from[0][1]) ? from[0][1] : UNKNOWN;
 export function withMarks(html, token, env, escape) {
   if (!token.from || !env.marks) return html;
-  const span = (mark, inner) => `<span class="from-${NAMES[kindOf(mark)]}"${kindOf(mark) === MINE ? '' : ` title="${escape(describe(mark, env.marks.origins))}"`}>${inner}</span>`;
+  const span = (mark, inner) => `<span class="from-${NAMES[kindOf(mark)]}${env.marks.origins[originOf(mark)]?.state === 'wrong' ? ' ai-wrong' : ''}"${kindOf(mark) === MINE ? '' : ` title="${escape(describe(mark, env.marks.origins))}"`}>${inner}</span>`;
   if (token.type !== 'text' && token.type !== 'fence' && token.type !== 'code_block') return span(whole(token.from), html);
   let at = 0; return token.from.map(([length, mark]) => span(mark, escape(token.content.slice(at, at += length)))).join('');
 }

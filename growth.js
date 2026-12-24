@@ -3,6 +3,7 @@
 import { each, fill, kindOf, MINE, newId, originOf, paint, sentences, slice, splice, UNKNOWN } from './authorship/core.js';
 import { localDay } from './core.js';
 import { frontmatter, info } from './notes.js';
+import { reader } from './reading-marks.js';
 import { quickHash } from './shared/growth.js';
 
 /** Days until a passage is asked again. The last one repeats. */
@@ -50,8 +51,10 @@ export function states(text, marks, entries) {
 }
 /** Marks for display only: each state gets an origin of its own, so that labels can name it. */
 export function dressed(marks, pieces) {
-  const origins = { ...marks.origins }, changes = [];
-  for (const { from, to, mark, state } of pieces) { const id = `${originOf(mark)}.${state}`; origins[id] ??= { ...marks.origins[originOf(mark)], kind: 'ai', state }; changes.push({ from, to, runs: [[to - from, 'a:' + id]] }); }
+  if (!pieces.length) return marks;
+  const origins = { ...marks.origins }, changes = [], read = reader(marks);
+  // A piece can be older than the marks, so it only counts where that AI text still is.
+  for (const { from, to, mark, state } of pieces) for (const [a, b, now] of read(from, to)) if (now === mark) { const id = `${originOf(mark)}.${state}`; origins[id] ??= { ...marks.origins[originOf(mark)], kind: 'ai', state }; changes.push({ from: a, to: b, runs: [[b - a, 'a:' + id]] }); }
   return changes.length ? { runs: splice(marks.runs, changes), origins } : marks;
 }
 /** Whole sentences around a selection, but never beyond the AI text it lies in. */

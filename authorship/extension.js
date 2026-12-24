@@ -258,10 +258,13 @@ export function correctOrigin(view, from, to) { return decide(view, correction(v
 
 // ── Display ────────────────────────────────────────────────────────────────
 const NAMES = { m: 'me', a: 'ai', q: 'quote', u: 'unknown' };
-const inline = new Map(), attribute = (kind, title) => { const key = kind + title; let mark = inline.get(key); if (!mark) { if (inline.size > 500) inline.clear(); inline.set(key, mark = Decoration.mark({ class: 'from-' + NAMES[kind], attributes: { title } })); } return mark; };
+/** Marks to show instead of the real ones, for example with the state of each AI text in its origin. */
+export const shownMarks = Facet.define({ combine: values => values[0] ?? null });
+const shown = state => state.facet(shownMarks) ?? state.field(marks);
+const inline = new Map(), attribute = (kind, title, state = '') => { const key = kind + state + title; let mark = inline.get(key); if (!mark) { if (inline.size > 500) inline.clear(); inline.set(key, mark = Decoration.mark({ class: 'from-' + NAMES[kind] + (state === 'wrong' ? ' ai-wrong' : ''), attributes: { title } })); } return mark; };
 /** `skip(state, view)` gives the length of the properties, which show no marks. */
 function decorate(view, skip) {
-  const { state } = view, value = state.field(marks), { runs, origins } = value, start = skip(state, view), result = [];
+  const { state } = view, value = shown(state), { runs, origins } = value, start = skip(state, view), result = [];
   for (const range of view.visibleRanges) {
     const from = Math.max(start, state.doc.lineAt(range.from).from), to = state.doc.lineAt(range.to).to;
     if (from >= to) continue;
@@ -282,7 +285,7 @@ function decorate(view, skip) {
           result.push(Decoration.line({ class: `line-from-${NAMES[main]}${kinds.size > 1 ? ' line-mixed' : ''}`, attributes: label ? { 'data-from': label } : {} }).range(from + at));
         }
         let position = from + at;
-        for (const [length, mark] of pieces) { const kind = kindOf(mark); if (kind !== MINE || kinds.size > 1) result.push(attribute(kind, describe(mark, origins)).range(position, position + length)); position += length; }
+        for (const [length, mark] of pieces) { const kind = kindOf(mark); if (kind !== MINE || kinds.size > 1) result.push(attribute(kind, describe(mark, origins), origins[originOf(mark)]?.state).range(position, position + length)); position += length; }
         for (const item of changed) result.push(Decoration.mark({ class: 'ai-edited' }).range(from + Math.max(at, item.from), from + Math.min(end, item.to)));
         before = told.at(-1) ?? pieces.at(-1)?.[1];
       }
@@ -295,7 +298,7 @@ function decorate(view, skip) {
 }
 const display = skip => ViewPlugin.define(view => ({
   decorations: decorate(view, skip),
-  update(update) { if (update.docChanged || update.viewportChanged || update.startState.field(marks) !== update.state.field(marks)) this.decorations = decorate(update.view, skip); },
+  update(update) { if (update.docChanged || update.viewportChanged || shown(update.startState) !== shown(update.state)) this.decorations = decorate(update.view, skip); },
 }), { decorations: plugin => plugin.decorations });
 
 /**

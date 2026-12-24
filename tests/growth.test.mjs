@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fill, kindOf, lengthOf, onlyKind } from '../authorship/core.js';
+import { adopt, fill, fromRecord, kindOf, lengthOf, onlyKind, toRecord } from '../authorship/core.js';
 import { addDays, aiPieces, belongs, countsAsOwn, dressed, entry, folded, insertion, INTERVALS, isClose, knowledge, likeness, locate, monthly, parseIntervals, recalls, shownFor, snap, sourcesIn, states, subjectAt, todays, veil } from '../growth.js';
 import { holds, mergeGrowth, readGrowth } from '../shared/growth.js';
 
@@ -123,4 +123,10 @@ test('a month shows how much came back after how long, and subjects, but no rate
 test('entries are recognised by the AI text or passage they are about', () => {
   const one = made([['a:x', AI]]), value = { version: 1, seen: {}, entries: [entry('check', { sources: ref(one), state: 'checked' })] };
   assert.equal(belongs(value, 'x', one.marks.origins), true); assert.equal(belongs(value, 'x', { other: { kind: 'ai', text: AI } }), true); assert.equal(belongs(value, 'x', { other: { kind: 'ai', text: '전혀 다른 AI 글이 여기에 있습니다' } }), false);
+});
+
+test('the link from own text to its entry survives the record and another writer', () => {
+  const note = { title: '제목', content: '', tags: [] }, { item, change, text } = put(note, null, 'rewrite', value('기압이 낮으면 일찍 끓는다')), marks = fromRecord(toRecord({ runs: change.runs, origins: change.origins }, text));
+  assert.equal(marks.origins[item.id].how, 'rewritten'); assert.equal(knowledge({ ...note, content: text }, marks, [item]).length, 1);
+  assert.equal(knowledge({ ...note, content: text }, adopt(marks, text, { runs: marks.runs.map(([length, mark]) => [length, mark[0]]), origins: {} }, text), [item]).length, 1);
 });
