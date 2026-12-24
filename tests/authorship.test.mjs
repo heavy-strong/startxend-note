@@ -90,7 +90,22 @@ test('다른 프로그램의 기록: 출처 모름은 채우고, 확정 없이 A
   assert.equal(shown(text, adopt(fixed, text, all('m'), text)), 'u:하나 둘 셋'); assert.equal(shown(text, adopt(fixed, text, all('m:d', both), text)), 'm:하나 둘 셋');
   // Which of two equal passages was corrected cannot be known when the texts differ.
   assert.equal(shown('같은 글\n같은 글', adopt({ runs: [[9, 'a:x']], origins: ours.origins }, '같은 글\n같은 글', { runs: [[4, 'm:d']], origins: both }, '같은 글')).includes('m:'), false);
-  const twice = '같은 줄\n같은 줄'; assert.equal(shown(twice, adopt({ runs: [[5, 'u'], [4, 'm']], origins: {} }, twice, { runs: [[5, 'm'], [4, 'u']], origins: {} }, twice)), 'm:같은 줄\n|u:같은 줄');
+});
+
+test('같은 글이 두 번 있어 어느 쪽이 원래 글인지 모르면 내 글로 두지 않고, 쓴 쪽의 기록이 정한다', () => {
+  const line = '똑같은 문장입니다.\n', mine = { runs: [[line.length, 'm']], origins: {} }, twice = line + line, guess = follow(mine, line, twice);
+  assert.equal(shown(twice, guess).includes('m:'), false);
+  const theirs = { runs: [[line.length, 'u'], [line.length, 'm']], origins: {} }; assert.equal(shown(twice, adopt(guess, twice, theirs, twice)), `u:${line}|m:${line}`);
+  // A shared ending is no doubt about the whole sentence.
+  assert.equal(shown('나는 갑니다. 너도 갑니다.', follow({ runs: [[7, 'm']], origins: {} }, '나는 갑니다.', '나는 갑니다. 너도 갑니다.')), 'm:나는 갑니다.|u: 너도 갑니다.');
+  assert.match(shown('가\n' + line + '나', follow({ runs: [[3, 'm']], origins: {} }, '가\n나', '가\n' + line + '나')), /^m:가.*m:나$/s);
+});
+
+test('두 앱의 기록은 어느 순서로 합쳐도 같은 종류가 된다', () => {
+  const origins = { x: { kind: 'ai' }, y: { kind: 'quote' }, d: { kind: 'me', how: 'declared' }, c: { kind: 'unknown', how: 'corrected' }, e: { kind: 'me', how: 'corrected' } };
+  const states = ['u', 'm', 'm:d', 'a:x', 'u:c', 'm:e'], text = '글자', of = mark => ({ runs: [[2, mark]], origins: mark[2] ? { [mark[2]]: origins[mark[2]] } : {} }), merge = (a, b) => adopt(of(a), text, of(b), text).runs[0][1];
+  for (const a of states) for (const b of states) { assert.equal(merge(a, b), merge(b, a), `${a} ${b}`); for (const c of states) assert.equal(adopt(adopt(of(a), text, of(b), text), text, of(c), text).runs[0][1], adopt(of(a), text, adopt(of(b), text, of(c), text), text).runs[0][1], `${a} ${b} ${c}`); }
+  assert.equal(merge('m', 'u'), 'm'); assert.equal(merge('m:d', 'a:x'), 'a:x'); assert.equal(merge('a:x', 'u:c'), 'u:c'); assert.equal(merge('u:c', 'm'), 'u:c');
 });
 
 test('비율, 속성, 종류별 글', () => {
