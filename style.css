@@ -99,7 +99,7 @@ body.dark{--share-ink:#9eafa4;--ai-ink:#c4b0ff;--quote-line:#7d8a83;--unknown-li
 #origin-bar button,#paste-ask button,#confirm-folder{background:var(--soft);font-size:11px;padding:6px 10px}
 #origin-bar select{padding:4px 6px;font-size:11px}
 #origin-shares{display:flex;flex-wrap:wrap;gap:4px 14px;flex:1;min-width:0;color:var(--share-ink)}
-#origin-claim{color:var(--share-ink)}#origin-claim[hidden]{display:none}#confirm-mine.suggested{background:var(--accent);color:var(--panel)}
+#origin-bar #confirm-claimed{background:var(--accent);color:var(--panel)}#confirm-claimed[hidden]{display:none}
 #confirm-choices{display:flex;flex-direction:column;gap:8px;margin-top:14px}#confirm-choices button{text-align:left;background:var(--soft);padding:11px 14px}
 .share{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .share i{width:14px;height:10px;border-left:3px solid var(--accent)}

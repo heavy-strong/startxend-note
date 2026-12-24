@@ -1,5 +1,5 @@
 import { localDay, validateVault } from './core.js';
-import { claimsHuman, editedSentences, follow, kindOf, LABELS, onlyKind, originOf, percentages, sentences, shares } from './authorship/core.js';
+import { editedSentences, follow, kindOf, LABELS, onlyKind, originOf, percentages, sentences, shares } from './authorship/core.js';
 import { answerPaste, confirmMine, correctOrigin, updateOrigin } from './authorship/extension.js';
 import { escapeHTML as esc, markdown } from './markdown.js';
 import { backlinks, buildIndex, dailyTemplate, folderTree, frontmatter, hasTag, inFolder, info, linkable, norm, renameLinks, resolve, search as searchNotes, snippet, templateChanges, templates } from './notes.js';
@@ -145,7 +145,7 @@ async function openNote(id, { heading = '', step = null, from, to } = {}) {
   const dialog = $('#editor-dialog'), previous = dialog.open ? currentId : null;
   if (previous && previous !== id) { await commitTitle(); if (!step) { trail.back.push(previous); trail.forward.length = 0; } }
   if (previous !== id) {
-    currentId = id; hideAsk(); editor.show(note.content, store.marksOf(note), { from, to }); index = buildIndex(active());
+    currentId = id; hideAsk(); store.remember(note); editor.show(note.content, store.marksOf(note), { from, to }); index = buildIndex(active());
     $('#note-title').value = note.title; showPlace(); updatePreview(); refreshSide(); updateLock();
     if (!dialog.open) dialog.showModal();
     $('#preview').scrollTop = 0;
@@ -219,8 +219,7 @@ function setMode(next, keep = true) {
 function showShares(note) {
   const marks = store.marksOf(note), parts = percentages(shares(note.content, marks.runs)), order = ['m', 'a', 'q', 'u'].filter(kind => parts[kind]);
   $('#origin-shares').innerHTML = order.length ? order.map(kind => `<span class="share share-${kind}"><i></i>${LABELS[kind]} ${parts[kind]}%</span>`).join('') : '<span class="share">아직 글이 없습니다</span>';
-  const claim = Boolean(parts.u) && !note.readonly && !note.deleted && claimsHuman(note.content);
-  $('#origin-claim').hidden = !claim; $('#confirm-mine').classList.toggle('suggested', claim);
+  $('#confirm-claimed').hidden = note.readonly || note.deleted || !store.isClaimed(note);
   const count = parts.a ? edited(note).length : 0;
   $('#show-originals').hidden = !count; $('#show-originals').textContent = `고친 AI 문장 ${count}개`;
 }
@@ -266,9 +265,9 @@ function correctHere() {
   toast(count ? '고른 글을 출처 모름으로 바꿨습니다. 내가 쓴 글이면 내 글로 확정하세요. ⌘Z로 되돌릴 수 있습니다.' : '고른 글은 이미 출처 모름입니다.', 5000); editor.view.focus();
 }
 /** Only text of unknown origin becomes 내 글. */
-function confirmNotes(notes, name) {
-  const { count, undo } = store.confirm(notes); lastConfirm = undo;
-  toast(count ? `${name}에서 출처를 모르던 글을 내 글로 확정했습니다${notes.length > 1 ? ` (노트 ${count}개)` : ''}.` : '출처를 모르는 글이 없습니다.', 10_000, count ? ['되돌리기', undoConfirm] : null);
+function confirmNotes(notes, name, only) {
+  const { count, undo } = store.confirm(notes, only); lastConfirm = undo;
+  toast(count ? `${name}에서 ${only ? 'human으로 표시됐던' : '출처를 모르던'} 글을 내 글로 확정했습니다${notes.length > 1 ? ` (노트 ${count}개)` : ''}.` : '출처를 모르는 글이 없습니다.', 10_000, count ? ['되돌리기', undoConfirm] : null);
 }
 let lastConfirm = null;
 function undoConfirm() { if (!lastConfirm) return toast('되돌릴 확정이 없습니다.'); lastConfirm(); lastConfirm = null; toast('내 글 확정을 되돌렸습니다.'); }
@@ -296,13 +295,13 @@ const run = id => ({ new: () => createNote(), daily, template: () => showSearch(
 function confirmFolder() {
   if (section !== 'folder') return toast('먼저 왼쪽에서 폴더를 고르세요.');
   $('#editor-dialog').close();
-  const name = `“${filter}” 폴더`, open = active().filter(note => inFolder(note, filter) && !note.readonly && shares(note.content, store.marksOf(note).runs).count.u), human = open.filter(note => claimsHuman(note.content));
+  const name = `“${filter}” 폴더`, open = active().filter(note => inFolder(note, filter) && !note.readonly && shares(note.content, store.marksOf(note).runs).count.u), human = open.filter(note => store.isClaimed(note));
   if (!open.length) return toast('출처를 모르는 글이 없습니다.');
   if (!human.length) return confirmNotes(open, name);
   $('#confirm-intro').textContent = `${name}에서 출처를 모르는 글만 내 글로 바꿉니다. AI 글과 인용은 그대로 두며, 되돌릴 수 있습니다.`;
-  $('[data-confirm=human]').textContent = `속성이 authorship: human인 노트만 (${human.length}개)`;
-  $('[data-confirm=all]').textContent = `출처를 모르는 글이 있는 모든 노트 (${open.length}개)`;
-  $('#confirm-choices').onclick = event => { const choice = event.target.closest('[data-confirm]')?.dataset.confirm; if (!choice) return; $('#confirm-dialog').close(); confirmNotes(choice === 'human' ? human : open, name); };
+  $('[data-confirm=human]').textContent = `authorship: human으로 표시됐던 글만 (노트 ${human.length}개)`;
+  $('[data-confirm=all]').textContent = `출처를 모르는 모든 글 (노트 ${open.length}개)`;
+  $('#confirm-choices').onclick = event => { const choice = event.target.closest('[data-confirm]')?.dataset.confirm; if (!choice) return; $('#confirm-dialog').close(); choice === 'human' ? confirmNotes(human, name, { claimed: true }) : confirmNotes(open, name); };
   $('#confirm-dialog').showModal();
 }
 const toggleMode = () => { if ($('#editor-dialog').open) setMode(mode() === 'preview' ? 'edit' : 'preview'); };
@@ -357,7 +356,7 @@ const actions = {
   'delete-note': async () => { const note = current(); if (await attempt(async () => { await store.trash(note); return true; })) { currentId = null; $('#editor-dialog').close(); toast('휴지통으로 이동했습니다. 복원할 수 있습니다.'); } },
   'export-note': () => download(current().title + '.md', current().content, 'text/markdown;charset=utf-8'), 'import-notes': () => ready && $('#file-input').click(),
   'show-vault': () => bridge.showVault?.(), 'switch-vault': () => { $('#settings-dialog').close(); void showVaults(); }, 'vault-choose': () => switchVault(() => bridge.choose()), 'vault-convert': () => switchVault(() => bridge.convert()), 'vault-close': () => $('#vault-dialog').close(),
-  'confirm-mine': confirmHere, 'correct-origin': correctHere, 'confirm-folder': confirmFolder, 'show-originals': showOriginals,
+  'confirm-mine': confirmHere, 'confirm-claimed': () => confirmNotes([current()], '이 노트', { claimed: true }), 'correct-origin': correctHere, 'confirm-folder': confirmFolder, 'show-originals': showOriginals,
 };
 for (const [id, work] of Object.entries(actions)) listen('#' + id, 'click', work);
 listen(document, 'click', async event => {

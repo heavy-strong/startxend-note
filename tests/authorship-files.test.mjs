@@ -69,6 +69,23 @@ test('P1: `authorship: human`만으로는 내 글이 되지 않는다. 확정한
   add(store, note('가'), ' 더', 'm'); await store.flush(); assert.match(get(root, '가.md'), /^---\nauthorship: mixed\n/);
 });
 
+test('속성이 human이던 글은 고친 뒤에도 따로 확정할 수 있다', async t => {
+  const root = tempFolder(t), old = '---\nauthorship: human\n---\n예전에 쓴 글'; put(root, '가.md', old); put(root, '나.md', old); put(root, '다.md', '그냥 글'); let { store, vault, note } = await openStore(t, root);
+  // Typed, saved, and read again after the property has become `mixed`.
+  add(store, note('가'), ' 더 씀', 'm'); await store.flush(); assert.match(get(root, '가.md'), /^---\nauthorship: mixed\n/); assert.ok(!has(root, '나')); assert.match(shown(store, note('가')), /^u:.*예전에 쓴 글\|m: 더 씀$/s);
+  await vault.close(); put(root, '가.md', get(root, '가.md') + '\nAI가 더한 줄'); ({ store, vault, note } = await openStore(t, root)); assert.match(shown(store, note('가')), /^u:.*예전에 쓴 글\|m: 더 씀\|u:\nAI가 더한 줄$/s);
+  // Opened but not edited, then changed by another program while Folio is closed.
+  store.remember(note('나')); store.remember(note('다')); await store.flush(); assert.ok(has(root, '나')); assert.ok(!has(root, '다')); assert.equal(get(root, '나.md'), old);
+  await vault.close(); put(root, '나.md', old + '\nAI가 더한 줄'); ({ store, vault, note } = await openStore(t, root)); assert.deepEqual(store.notes.filter(item => store.isClaimed(item)).map(item => item.title).sort(), ['가', '나']);
+  const { count, undo } = store.confirm(store.notes, { claimed: true }); assert.equal(count, 2); assert.match(shown(store, note('가')), /m:예전에 쓴 글 더 씀\|u:\nAI가 더한 줄$/); assert.match(shown(store, note('나')), /m:예전에 쓴 글\|u:\nAI가 더한 줄$/); assert.equal(shown(store, note('다')), 'u:그냥 글');
+  undo(); assert.match(shown(store, note('나')), /^u:[^|]*$/s); assert.ok(store.isClaimed(note('나'))); await store.flush();
+});
+test('밖에서 바뀐 human 노트는 열지 않았어도 처음 글과 더한 글을 구분한다', async t => {
+  const root = tempFolder(t), old = '---\nauthorship: human\n---\n예전에 쓴 글'; put(root, '가.md', old); let { store, vault, note } = await openStore(t, root);
+  put(root, '가.md', old + '\nAI가 더한 줄'); assert.ok(await until(() => has(root, '가'))); await store.flush(); await vault.close(); ({ store, note } = await openStore(t, root));
+  store.confirm(store.notes, { claimed: true }); assert.match(shown(store, note('가')), /m:예전에 쓴 글\|u:\nAI가 더한 줄$/); await store.flush();
+});
+
 const broken = { '읽기 전용': root => { const dir = path.join(root, '.folio/authorship'); fs.mkdirSync(dir, { recursive: true }); fs.chmodSync(dir, 0o500); return () => fs.chmodSync(dir, 0o700); }, '폴더 자리에 파일': root => { const dir = path.join(root, '.folio/authorship'); fs.rmSync(dir, { recursive: true, force: true }); put(root, '.folio/authorship', 'x'); return () => fs.rmSync(dir); }, '바로가기': (root, other) => { const dir = path.join(root, '.folio/authorship'); fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(path.join(root, '.folio'), { recursive: true }); fs.symlinkSync(other, dir); return () => fs.unlinkSync(dir); } };
 for (const [name, block] of Object.entries(broken)) test('P3: 기록을 쓸 수 없어도 노트는 저장·이동·휴지통·복원되고, 기록은 나중에 저장된다: ' + name, async t => {
   const root = tempFolder(t); put(root, '가.md', '글'); let list = []; const journal = { read: () => list, write: (_root, entries) => { list = JSON.parse(JSON.stringify(entries)); }, clear: () => { list = []; } };
