@@ -1,5 +1,5 @@
 import { localDay, validateVault } from './core.js';
-import { editedSentences, follow, kindOf, LABELS, onlyKind, originOf, percentages, sentences, shares } from './authorship/core.js';
+import { claimsHuman, editedSentences, follow, kindOf, LABELS, onlyKind, originOf, percentages, sentences, shares } from './authorship/core.js';
 import { answerPaste, confirmMine, correctOrigin, updateOrigin } from './authorship/extension.js';
 import { escapeHTML as esc, markdown } from './markdown.js';
 import { backlinks, buildIndex, dailyTemplate, folderTree, frontmatter, hasTag, inFolder, info, linkable, norm, renameLinks, resolve, search as searchNotes, snippet, templateChanges, templates } from './notes.js';
@@ -219,6 +219,8 @@ function setMode(next, keep = true) {
 function showShares(note) {
   const marks = store.marksOf(note), parts = percentages(shares(note.content, marks.runs)), order = ['m', 'a', 'q', 'u'].filter(kind => parts[kind]);
   $('#origin-shares').innerHTML = order.length ? order.map(kind => `<span class="share share-${kind}"><i></i>${LABELS[kind]} ${parts[kind]}%</span>`).join('') : '<span class="share">아직 글이 없습니다</span>';
+  const claim = Boolean(parts.u) && !note.readonly && !note.deleted && claimsHuman(note.content);
+  $('#origin-claim').hidden = !claim; $('#confirm-mine').classList.toggle('suggested', claim);
   const count = parts.a ? edited(note).length : 0;
   $('#show-originals').hidden = !count; $('#show-originals').textContent = `고친 AI 문장 ${count}개`;
 }
@@ -291,7 +293,18 @@ function download(name, data, type) { const url = URL.createObjectURL(new Blob([
 let picking = 'note';
 const commands = [['새 노트', 'new', '⌘N'], ['오늘의 노트', 'daily', ''], ['템플릿 삽입', 'template', ''], ['그래프 뷰', 'graph', '⌘G'], ['편집·읽기 전환', 'mode', '⌘E'], ['출처 표시 전환', 'show', ''], ['고른 글이나 이 노트를 내 글로 확정', 'confirm', ''], ['고른 글의 출처 바로잡기', 'correct', ''], ['이 폴더를 내 글로 확정', 'confirm-folder', ''], ['내 글 확정 되돌리기', 'undo-confirm', ''], ['테마 변경', 'theme', ''], ...(desktop ? [['다른 폴더 열기', 'vaults', '']] : []), ['설정', 'settings', '⌘,']];
 const run = id => ({ new: () => createNote(), daily, template: () => showSearch('', 'template'), graph: () => { $('#editor-dialog').close(); go('graph'); }, mode: toggleMode, show: nextShow, confirm: () => $('#editor-dialog').open ? confirmHere() : toast('먼저 노트를 여세요.'), correct: correctHere, 'confirm-folder': confirmFolder, 'undo-confirm': undoConfirm, theme, vaults: showVaults, settings: () => $('#settings-dialog').showModal() })[id]?.();
-const confirmFolder = () => { if (section !== 'folder') return toast('먼저 왼쪽에서 폴더를 고르세요.'); $('#editor-dialog').close(); confirmNotes(active().filter(note => inFolder(note, filter)), `“${filter}” 폴더`); };
+function confirmFolder() {
+  if (section !== 'folder') return toast('먼저 왼쪽에서 폴더를 고르세요.');
+  $('#editor-dialog').close();
+  const name = `“${filter}” 폴더`, open = active().filter(note => inFolder(note, filter) && !note.readonly && shares(note.content, store.marksOf(note).runs).count.u), human = open.filter(note => claimsHuman(note.content));
+  if (!open.length) return toast('출처를 모르는 글이 없습니다.');
+  if (!human.length) return confirmNotes(open, name);
+  $('#confirm-intro').textContent = `${name}에서 출처를 모르는 글만 내 글로 바꿉니다. AI 글과 인용은 그대로 두며, 되돌릴 수 있습니다.`;
+  $('[data-confirm=human]').textContent = `속성이 authorship: human인 노트만 (${human.length}개)`;
+  $('[data-confirm=all]').textContent = `출처를 모르는 글이 있는 모든 노트 (${open.length}개)`;
+  $('#confirm-choices').onclick = event => { const choice = event.target.closest('[data-confirm]')?.dataset.confirm; if (!choice) return; $('#confirm-dialog').close(); confirmNotes(choice === 'human' ? human : open, name); };
+  $('#confirm-dialog').showModal();
+}
 const toggleMode = () => { if ($('#editor-dialog').open) setMode(mode() === 'preview' ? 'edit' : 'preview'); };
 function theme() { document.body.classList.toggle('dark'); remember('folio-theme', document.body.classList.contains('dark') ? 'dark' : 'light'); }
 function search() {
