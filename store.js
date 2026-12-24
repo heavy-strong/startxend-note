@@ -2,7 +2,9 @@
 // text that did not come from us is merged, never overwritten.
 import { absorbed, adopt, confirmation, declared, fill, follow, fromRecord, hasClaim, kindOf, lengthOf, overlay, paint, propertyChange, splice, toRecord, UNKNOWN } from './authorship/core.js';
 import { changesBetween, distance, merge3 } from './shared/merge.js';
+import { holds, mergeGrowth, quickHash, readGrowth } from './shared/growth.js';
 import { invalidTitle, pathKey } from './shared/names.js';
+import { belongs } from './growth.js';
 
 const SAVE_DELAY = 400, MAX_DELAY = 2000, RETRY = 5000, RECORD_RETRY = 30_000;
 const RECENT = 10_000;      // How long an older version may still be what another app started from.
@@ -13,14 +15,6 @@ const EMPTY_WAIT = 3000;    // An emptied file is usually filled again well befo
 /** Does going from one text to the other lose anything? */
 const removes = (from, to) => changesBetween(from, to).some(change => change.to > change.from);
 
-/** Is it the same text? Only for our own journal; 53 bits and the length. */
-function quickHash(text) {
-  let a = 0xdeadbeef, b = 0x41c6ce57;
-  for (let i = 0; i < text.length; i++) { const code = text.charCodeAt(i); a = Math.imul(a ^ code, 2654435761); b = Math.imul(b ^ code, 1597334677); }
-  a = Math.imul(a ^ a >>> 16, 2246822507) ^ Math.imul(b ^ b >>> 13, 3266489909); b = Math.imul(b ^ b >>> 16, 2246822507) ^ Math.imul(a ^ a >>> 13, 3266489909);
-  return `${text.length}:${(4294967296 * (2097151 & b) + (a >>> 0)).toString(36)}`;
-}
-
 export class NoteStore {
   /**
    * `on.text(note, text)` – a note changed from outside; `on.list()` – notes came or went;
@@ -29,7 +23,7 @@ export class NoteStore {
    */
   constructor(bridge, on = {}, { now = Date.now, journal = null } = {}) {
     this.bridge = bridge; this.now = now; this.journal = journal;
-    this.on = { text() {}, marks() {}, settled: () => true, list() {}, status() {}, notice() {}, ...on };
+    this.on = { text() {}, marks() {}, growth() {}, settled: () => true, list() {}, status() {}, notice() {}, ...on };
     this.notes = []; this.folders = []; this.records = new Map(); this.queue = Promise.resolve(); this.count = 0;
     this.kept = []; // journal entries that could not be brought back yet
     this.patience = PATIENCE;
@@ -44,19 +38,21 @@ export class NoteStore {
     const note = { id: deleted ? file.id : 'n' + ++this.count, path: file.path, title: file.title, folder: file.folder, content: file.text, tags: [], star: false, created: file.created, updated: deleted ? file.deletedAt : file.updated, deleted, readonly: file.readonly };
     this.notes.push(note);
     // `base` is the text on disk as we last saw it; `recent` holds what our own saves replaced; `past` the hashes of all earlier versions.
-    this.records.set(note.id, { hash: file.hash, base: file.text, format: file.format, seq: file.seq ?? 0, recent: [], past: [], emptied: null, before: null, typedAt: 0, externalAt: 0, stored: file.record, first: file.first, marks: null, savedMarks: null });
+    this.records.set(note.id, { hash: file.hash, base: file.text, format: file.format, seq: file.seq ?? 0, recent: [], past: [], emptied: null, before: null, typedAt: 0, externalAt: 0, growth: file.growth ?? null, growthDirty: false, stored: file.record, first: file.first, marks: null, savedMarks: null });
     return note;
   }
   /** A note we just wrote together with its record. */
   addWith(file, marks) { const note = this.add(file); Object.assign(this.record(note), { stored: {}, marks, savedMarks: marks }); this.recordResult(note, file); return note; }
   async load() {
     const vault = await this.bridge.open();
+    this.lostGrowth = vault.lostGrowth ?? [];
     this.root = vault.root; this.name = vault.name; this.folders = vault.folders;
     this.notes = []; this.kept = []; this.missed = []; this.records.clear();
     const starred = new Set(vault.starred.map(pathKey));
     for (const file of vault.notes) this.add(file).star = starred.has(pathKey(file.path));
     for (const item of vault.trash) this.add(item, { deleted: true });
     const count = await this.recover();
+    await this.findGrowth(); this.refreshGrowth();
     return count;
   }
   /** Edits that a crash or a failed save kept from the disk. */
@@ -116,6 +112,46 @@ export class NoteStore {
   /** Marks from the journal together with what the disk says. A note without a record says nothing about its text. */
   withDisk(marks, text, note) { const disk = this.marksOf(note); return this.record(note).stored ? adopt(marks, text, disk, note.content) : overlay(marks, declared(text, { property: false })); }
   setMarks(note, marks) { const record = this.record(note); this.marksOf(note); record.marks = marks; }
+  // ── Thoughts, checks and questions (docs/growth.md) ──────────────────────
+  growthOf(note) { return this.record(note)?.growth?.entries ?? []; }
+  growthValue(note, entries = []) { return { version: 1, seen: { time: new Date(this.now()).toISOString(), print: quickHash(note.content) }, entries }; }
+  /** Entries are kept here at once and written soon; other apps' entries are merged by the file layer. */
+  addGrowth(note, entries) {
+    const record = this.record(note), marks = this.marksOf(note);
+    record.growth = mergeGrowth(record.growth, this.growthValue(note, entries)); record.growthDirty = true;
+    // The entries point to origins by id. Those read from the text itself get new ids each time unless they are recorded.
+    if (!record.stored && marks.runs.some(([, mark]) => kindOf(mark) === 'a')) { record.savedMarks = null; this.schedule(); }
+    return this.enqueue(() => this.saveGrowth(note));
+  }
+  async saveGrowth(note) {
+    const record = this.record(note); if (!record?.growthDirty || note.deleted) return;
+    const sent = record.growth; let result; try { result = await this.bridge.saveGrowth(note.path, sent); } catch (error) { result = { recordFailed: error.message }; }
+    if (result.missing) return; // Renamed or deleted elsewhere; a report follows.
+    if (result.recordFailed) {
+      if (!this.growthTold) this.on.notice('생각 기록을 저장하지 못했습니다. 노트 내용은 그대로이며, 저장될 때까지 다시 시도합니다. ' + result.recordFailed); this.growthTold = true;
+      this.growthTimer ??= setTimeout(() => { this.growthTimer = null; void this.enqueue(() => this.saveAllGrowth()); }, this.recordRetry); this.growthTimer.unref?.(); return;
+    }
+    this.growthTold = false; record.growth = mergeGrowth(record.growth, result.growth); record.growthDirty = record.growth.entries.length > result.growth.entries.length;
+  }
+  async saveAllGrowth() { for (const note of [...this.notes]) await this.saveGrowth(note); }
+  /** The text by which a file finds its note again has to be the present one. */
+  refreshGrowth() { for (const note of this.notes) { const record = this.record(note); if (record.growth && !note.deleted && !note.readonly && record.growth.seen?.print !== quickHash(note.content)) { record.growth = mergeGrowth(record.growth, this.growthValue(note)); record.growthDirty = true; } } if (this.notes.some(note => this.record(note).growthDirty)) void this.enqueue(() => this.saveAllGrowth()); }
+  belongs(note, growth) { return belongs(growth, note.content, this.marksOf(note).origins); }
+  /** Files whose note was renamed while no app was open. Only when it can be one note alone. */
+  async findGrowth(notes = this.notes.filter(note => !note.deleted && !note.readonly && !this.record(note).growth)) {
+    const left = [];
+    for (const lost of this.lostGrowth) {
+      const found = notes.filter(note => this.belongs(note, lost.growth)), exact = found.filter(note => quickHash(note.content) === lost.growth.seen?.print), note = exact.length === 1 ? exact[0] : found.length === 1 ? found[0] : null;
+      const result = note && !this.record(note).growth ? await this.bridge.adoptGrowth(lost.name, note.path).catch(() => null) : null;
+      if (result?.growth) this.record(note).growth = result.growth; else left.push(lost);
+    }
+    this.lostGrowth = left;
+  }
+  absorbGrowth(note, growth) {
+    const record = this.record(note), before = this.growthOf(note).length; record.growth = mergeGrowth(record.growth, growth);
+    if (!holds(growth, { ...record.growth, seen: growth.seen })) { record.growthDirty = true; void this.enqueue(() => this.saveGrowth(note)); }
+    if (this.growthOf(note).length !== before) this.on.growth(note);
+  }
   marksDirty(note) {
     const record = this.record(note);
     return !note.deleted && !note.readonly && record.marks !== record.savedMarks && (Boolean(record.stored) || record.marks.runs.some(([, mark]) => kindOf(mark) !== UNKNOWN) || this.isClaimed(note));
@@ -214,6 +250,7 @@ export class NoteStore {
   stopTimers() { clearTimeout(this.timer); clearTimeout(this.deadline); this.deadline = undefined; }
   /** Resolves when every edit so far is on disk, rejects if it cannot be. */
   async flush() {
+    this.refreshGrowth();
     for (const end = this.now() + this.patience; ;) {
       this.stopTimers();
       if (!await this.enqueue(() => this.saveDirty())) return;
@@ -281,6 +318,7 @@ export class NoteStore {
       if (result.missing) {
         const file = await this.bridge.create(note.folder, note.title, text, { format: record.format, record: toRecord(marks, text) });
         Object.assign(record, { hash: file.hash, seq: file.seq ?? record.seq, base: file.text, recent: [], emptied: null, savedMarks: marks, stored: {} }); this.recordResult(note, file); this.place(note, file.path);
+        if (record.growth) { record.growthDirty = true; await this.saveGrowth(note); }
         this.on.notice(`“${note.title}” 파일이 사라져서 다시 만들었습니다.`); this.on.list();
         return;
       }
@@ -405,12 +443,19 @@ export class NoteStore {
     for (const { file, late, note } of list) if (!note || this.notes.includes(note)) await this.take(file, { late, note });
     if (list.length && !this.missed.length) { this.on.list(); if (!this.hasUnsaved()) this.on.status('saved'); }
   }
-  async external({ changed = [], added = [], removed = [], renamed = [], late = [], folders = null, records = [] }) {
-    for (const { from, to } of renamed) { const note = this.byPath(from); if (note) { this.place(note, to); this.on.text(note, note.content); } }
+  async external({ changed = [], added = [], removed = [], renamed = [], late = [], folders = null, records = [], growth = [], lostGrowth = null }) {
+    for (const { from, to } of renamed) { const note = this.byPath(from); if (note) { this.place(note, to); this.on.text(note, note.content); await this.saveGrowth(note); } }
     if (renamed.length) await this.saveStars().catch(error => this.on.status('error', error));
     for (const file of late) await this.take(file, { late: true });
     for (const file of changed) await this.take(file);
+    const before = new Set(this.notes);
     for (const file of added) await this.take(file, { added: true });
+    if (lostGrowth) {
+      this.lostGrowth = lostGrowth; const fresh = added.map(file => this.exactly(file.path)).filter(note => note && !before.has(note) && !note.readonly);
+      // A new note under the name of an old one: its entries are about other text.
+      for (const note of fresh) { const record = this.record(note); if (!record.growth || this.belongs(note, record.growth)) continue; record.growth = null; await this.bridge.asideGrowth(note.path).catch(() => {}); }
+      await this.findGrowth(fresh.filter(note => !this.record(note).growth));
+    }
     for (const path of removed) {
       const note = this.exactly(path);
       if (!note) continue;
@@ -418,6 +463,7 @@ export class NoteStore {
       this.forget(note); this.on.text(note, null);
     }
     for (const { path, record } of records) { const note = this.byPath(path); if (note && !note.readonly) this.absorbRecord(note, record); }
+    for (const { path, growth: value } of growth) { const note = this.byPath(path); if (note && !note.readonly) this.absorbGrowth(note, value); }
     if (folders) this.folders = folders;
     if (added.length || removed.length || renamed.length || folders) this.on.list();
   }
@@ -434,6 +480,7 @@ export class NoteStore {
       this.requireFree(note);
       if (title !== null && invalidTitle(title)) throw new Error('제목은 비울 수 없고 \\ / : * ? " < > | 문자를 쓸 수 없습니다.');
       if (await this.saveNote(note) === 'busy') throw new Error('다른 앱에 저장하지 않은 글이 있는 노트입니다. 잠시 후 다시 시도해 주세요.');
+      await this.saveGrowth(note);
       const result = await this.bridge.move(note.path, folder ?? note.folder, title?.trim().normalize('NFC') ?? undefined);
       if (result.recordFailed) { this.marksOf(note); this.recordResult(note, result); }
       const star = note.star; this.place(note, result.path); this.settleJournal();
@@ -448,6 +495,7 @@ export class NoteStore {
     return this.enqueue(async () => {
       this.requireFree(note);
       if (await this.saveNote(note) === 'busy') throw new Error('다른 앱에 저장하지 않은 글이 있는 노트입니다. 잠시 후 다시 시도해 주세요.');
+      await this.saveGrowth(note);
       const result = await this.bridge.trash(note.path, this.record(note).hash, this.record(note).marks ? toRecord(this.record(note).marks, note.content) : undefined);
       if (result.conflict) { await this.take(result.file); throw new Error('방금 다른 앱에서 바뀐 노트라 옮기지 않았습니다. 내용을 확인해 주세요.'); }
       this.forget(note);

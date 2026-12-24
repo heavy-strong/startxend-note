@@ -290,7 +290,7 @@ export function editedSentences(text, offset, { runs, origins }) {
 /** `AI · claude · 2026-12-09`, for labels. */
 export function describe(mark, origins) {
   const origin = origins[originOf(mark)] ?? {}, kind = kindOf(mark);
-  return [LABELS[kind], origin.tool, origin.model, origin.source, kind === MINE ? { confirmed: '직접 확정', corrected: '출처를 바로잡고 확정', declared: '붙여넣을 때 고름', property: '속성에 표시됨' }[origin.how] : '', origin.time?.slice(0, 10)].filter(Boolean).join(' · ');
+  return [LABELS[kind], origin.tool, origin.model, origin.source, kind === MINE ? { confirmed: '직접 확정', corrected: '출처를 바로잡고 확정', declared: '붙여넣을 때 고름', property: '속성에 표시됨', thought: '내 생각', rewritten: '내 말로 다시 씀', recalled: '다시 떠올림', changed: '바뀐 생각' }[origin.how] : '', origin.time?.slice(0, 10), { unchecked: '미확인', checked: '출처 확인', wrong: '틀림' }[origin.state]].filter(Boolean).join(' · ');
 }
 
 // ── The `authorship` property ──────────────────────────────────────────────
