@@ -1,6 +1,6 @@
 // Notes in memory and their files. Every disk operation runs one after another, and
 // text that did not come from us is merged, never overwritten.
-import { adopt, confirmation, declared, fill, follow, fromRecord, kindOf, lengthOf, overlay, paint, propertyChange, splice, toRecord, UNKNOWN } from './authorship/core.js';
+import { adopt, confirmation, declared, fill, follow, fromRecord, hasClaim, kindOf, lengthOf, overlay, paint, propertyChange, splice, toRecord, UNKNOWN } from './authorship/core.js';
 import { changesBetween, distance, merge3 } from './shared/merge.js';
 import { invalidTitle, pathKey } from './shared/names.js';
 
@@ -93,7 +93,7 @@ export class NoteStore {
     if (record.marks) return record.marks;
     const { stored } = record, text = note.content, known = stored && fromRecord(stored, stored.text ?? text);
     // Without a usable record the note's own marks count.
-    let marks = known ? follow(known, stored.text ?? text, text) : declared(text);
+    let marks = known ? follow(known, stored.text ?? text, text) : declared(text, { first: !stored });
     if (known && marks !== known) marks = overlay(marks, declared(text, { property: false }));
     record.stored = stored && {};
     return record.marks = record.savedMarks = marks;
@@ -103,7 +103,14 @@ export class NoteStore {
   setMarks(note, marks) { const record = this.record(note); this.marksOf(note); record.marks = marks; }
   marksDirty(note) {
     const record = this.record(note);
-    return !note.deleted && !note.readonly && record.marks !== record.savedMarks && (Boolean(record.stored) || record.marks.runs.some(([, mark]) => kindOf(mark) !== UNKNOWN));
+    return !note.deleted && !note.readonly && record.marks !== record.savedMarks && (Boolean(record.stored) || record.marks.runs.some(([, mark]) => kindOf(mark) !== UNKNOWN) || this.isClaimed(note));
+  }
+  /** Is there text that was marked human when it was first read, and is not confirmed yet? */
+  isClaimed(note) { return hasClaim(note.content, this.marksOf(note)); }
+  /** Keep which text was marked human, before anything is added to the note. Writes the record, not the note. */
+  remember(note) {
+    if (note.readonly || note.deleted || !this.isClaimed(note) || this.record(note).stored) return;
+    this.record(note).savedMarks = null; this.schedule();
   }
   /** Another writer's record for a note. */
   absorbRecord(note, stored) {
@@ -113,12 +120,12 @@ export class NoteStore {
     if (marks === ours) return;
     this.setMarks(note, marks); this.on.marks(note); this.schedule();
   }
-  /** Make everything of unknown origin in these notes 내 글. Returns the number of notes and a way back. */
-  confirm(notes) {
+  /** Make text of unknown origin in these notes 내 글, or only what was marked human. Returns the number of notes and a way back. */
+  confirm(notes, { claimed = false } = {}) {
     const time = new Date(this.now()).toISOString(), done = [];
     for (const note of notes) {
       if (note.deleted || note.readonly) continue;
-      const marks = this.marksOf(note), { pieces, origins } = confirmation(marks, 0, note.content.length, time);
+      const marks = this.marksOf(note), { pieces, origins } = confirmation(marks, 0, note.content.length, time, { claimed });
       if (!pieces.length) continue;
       this.setMarks(note, { runs: paint(marks.runs, pieces), origins: { ...marks.origins, ...origins } });
       done.push({ note, text: note.content, pieces }); this.on.marks(note);
@@ -306,7 +313,7 @@ export class NoteStore {
     // Whoever follows the notation has already said which part is AI.
     this.setMarks(note, overlay(follow(this.marksOf(note), note.content, merged.text), declared(merged.text, { property: false })));
     note.content = merged.text; this.on.text(note, merged.text);
-    if (this.isDirty(note)) this.schedule();
+    if (this.isDirty(note)) this.schedule(); else this.remember(note);
   }
   /** The file now holds this version. */
   accept(note, file) {

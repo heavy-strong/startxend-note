@@ -106,9 +106,11 @@ const DAY = /\d{4}-\d{2}-\d{2}/;
 /**
  * Marks written into the text itself: `authorship: ai`, `[!ai]` callouts and lines ending in
  * `*(AI · date)*`. Everything else is 출처 모름, also with `authorship: human`: that word stays when
- * others add text, and comes along when the file is copied. `property: false` ignores the property.
+ * others add text, and comes along when the file is copied. The text only gets an origin that remembers the
+ * word, so that it can be confirmed later without the text that came after it. `property: false`
+ * ignores the property, `first: false` leaves out that origin.
  */
-export function declared(text, { property = true } = {}) {
+export function declared(text, { property = true, first = true } = {}) {
   const origins = {}; let runs = fill(text.length, UNKNOWN);
   if (!/\[!ai\]|authorship|\(AI/i.test(text)) return { runs, origins };
   const add = origin => { const id = newId(); origins[id] = origin; return id; };
@@ -118,6 +120,7 @@ export function declared(text, { property = true } = {}) {
   if (front.length < text.length) {
     if (value === 'ai') runs = paint(runs, [{ from: front.length, to: text.length, mark: 'a:' + add({ kind: 'ai', how: 'property', tool: [].concat(prop('ai_agents') ?? []).join(', '), time, text: text.slice(front.length) }) }]);
     if (value === 'ai') return { runs, origins };
+    if (value === 'human' && first) runs = paint(runs, [{ from: front.length, to: text.length, mark: 'u:' + add({ kind: 'unknown', how: 'human' }) }]);
   }
   const lines = text.split('\n'), masked = (' '.repeat(front.length) + maskCode(text.slice(front.length))).split('\n');
   // Blanking the properties removed their line breaks, so count lines from the first one after them.
@@ -139,8 +142,9 @@ export function declared(text, { property = true } = {}) {
   return { runs, origins };
 }
 
-/** Does the note itself say that a person wrote it? A reason to offer 내 글로 확정, no more. */
-export const claimsHuman = text => /^---[^\n]*\n(?:(?!---)[^\n]*\n)*?authorship:\s*["']?human/i.test(text) && frontmatter(text).props.some(([key, value]) => key.toLowerCase() === 'authorship' && String(value).toLowerCase() === 'human');
+/** 출처 모름 from a note that said `authorship: human` when it was first read. A reason to offer 내 글로 확정, no more. */
+export const isClaimed = (mark, origins) => kindOf(mark) === UNKNOWN && origins[originOf(mark)]?.how === 'human';
+export const hasClaim = (text, { runs, origins }) => { let at = 0; return runs.some(([length, mark]) => { at += length; return isClaimed(mark, origins) && /\S/.test(text.slice(at - length, at)); }); };
 
 // ── Records ────────────────────────────────────────────────────────────────
 export const VERSION = 1;
@@ -198,13 +202,13 @@ export function adopt(ours, text, theirs, theirText) {
 // ── Decisions by the person ────────────────────────────────────────────────
 /**
  * Make 출처 모름 in a range 내 글. AI and 인용 stay: they become 내 글 only when they are written anew.
- * `kept` is how many characters stayed for that reason.
+ * `kept` is how many characters stayed for that reason. `claimed` takes only text that was marked human.
  */
-export function confirmation({ runs, origins }, from, to, time) {
+export function confirmation({ runs, origins }, from, to, time, { claimed = false } = {}) {
   const pieces = [], added = {}, ids = {}; let kept = 0;
   each(runs, from, to, (start, end, old) => {
     if (kindOf(old) === 'a' || kindOf(old) === 'q') kept += end - start;
-    if (kindOf(old) !== UNKNOWN) return;
+    if (kindOf(old) !== UNKNOWN || (claimed && !isClaimed(old, origins))) return;
     const how = isCorrected(old, origins) ? 'corrected' : 'confirmed';
     if (!ids[how]) added[ids[how] = newId()] = { kind: 'me', how, time };
     pieces.push({ from: start, to: end, mark: 'm:' + ids[how], expect: old });
