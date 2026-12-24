@@ -64,7 +64,7 @@ export function createGrowth(app) {
     select.value = kinds.size === 1 ? [...kinds][0] : 'mixed';
   }
   function setState(state) {
-    const at = target(); if (!at || at.scope === 'none' || !Object.hasOwn(STATES, state)) return showTarget();
+    const at = target(); if (!at || at.scope === 'none' || !Object.hasOwn(STATES, state)) { showTarget(); return toast('확인 상태를 표시할 AI 글을 고르세요.'); }
     const { origins } = at.marks, items = at.scope === 'selection' ? chosen(at).flatMap(piece => { const source = sourceOf(piece.mark, origins); return source ? [entry('check', { sources: [source], state, quote: piece.quote })] : []; }) : [entry('check', { sources: sourcesIn(at.pieces, origins), state })];
     if (!items.length || !items[0].sources.length) { showTarget(); return toast('누가 쓴 글인지 자세한 기록이 없는 AI 글이라 표시할 수 없습니다.'); }
     void store.addGrowth(at.note, items); app.changed();
@@ -85,7 +85,7 @@ export function createGrowth(app) {
   function show(next) {
     open = next; const dialog = $('#write-dialog'), draft = next.key && drafts()[next.key], restored = draft && fromRecord({ ...draft.record, text: draft.text });
     if (!dialog.open) dialog.showModal();
-    writer ??= createEditor($('#write-content'), { label: '내 글 쓰기', hint: '여기에 쓰세요.', suggest: app.suggest, onOpenLink() {}, onChange: (text, marks) => keep(text, marks), onPaste: () => say(`붙여넣은 글은 출처 모름으로 저장합니다.${open?.type === 'rewrite' ? ' 내 지식에는 직접 입력한 글만 들어갑니다.' : ''}`) });
+    writer ??= createEditor($('#write-content'), { label: '내 글 쓰기', tabs: false, hint: '여기에 쓰세요.', suggest: app.suggest, onOpenLink() {}, onChange: (text, marks) => keep(text, marks), onPaste: () => say(`붙여넣은 글은 출처 모름으로 저장합니다.${open?.type === 'rewrite' ? ' 내 지식에는 직접 입력한 글만 들어갑니다.' : ''}`) });
     const value = next.value ?? (restored ? { text: draft.text, marks: restored } : { text: '', marks: { runs: [], origins: {} } });
     writer.show(value.text, value.marks, { from: value.text.length }); writer.setReadOnly(Boolean(next.value));
     $('#write-title').textContent = next.title; $('#write-hint').textContent = next.hint ?? ''; $('#write-hint').hidden = !next.hint; say(restored ? '쓰던 글을 이어서 씁니다.' : '');
@@ -109,13 +109,13 @@ export function createGrowth(app) {
     else { const marks = marksOf(note); store.edit(note, next, { runs: splice(marks.runs, [{ from, to: from, runs }]), origins: { ...marks.origins, ...origins } }); }
     if (note.content !== next) { say('노트에 넣지 못했습니다. 쓰던 글은 그대로 있습니다.'); return false; }
     const counts = type !== 'rewrite' || countsAsOwn(value); open.saved = true; if (counts) void store.addGrowth(note, [item]);
-    store.flush().then(() => setDraft(key, null)).catch(() => {}); // Until then the draft is the only other copy.
+    const kept = drafts()[key]?.at; store.flush().then(() => { if (drafts()[key]?.at === kept) setDraft(key, null); }).catch(() => {}); // Until then the draft is the only other copy.
     app.changed(); return { item, counts };
   }
   const nothing = () => !/\S/.test(writer.text) && (say('먼저 내용을 써 주세요.'), writer.view.focus(), true);
 
   function thought() {
-    const note = app.current(), marks = marksOf(note), parts = partsOf(note); if (!parts.length) return;
+    const note = app.current(), marks = note && marksOf(note), parts = note ? partsOf(note) : []; if (!parts.length) return toast('접어 둔 AI 글이 없습니다.');
     const pieces = aiPieces(note.content, marks).filter(piece => parts.some(part => piece.from < part.to && piece.to > part.from)), sources = sourcesIn(pieces, marks.origins), about = new Set(parts.map(part => subjectAt(note, marks, entriesOf(note), part.from))), subject = about.size === 1 ? [...about][0] : note.title;
     const html = markdown(parts.map(part => note.content.slice(part.from, part.to)).join('\n\n'));
     const save = () => {
@@ -221,5 +221,5 @@ export function createGrowth(app) {
   dialog.addEventListener('close', () => { const left = open?.key && drafts()[open.key]; if (left && !open.saved) toast('쓰던 글은 이 기기에 남아 있습니다. 같은 곳에서 이어 쓸 수 있습니다.', 5000); open = null; app.closed(); if ($('#editor-dialog').open && !document.activeElement?.matches('#editor-dialog *')) editor.view.focus(); });
   dialog.addEventListener('keydown', event => { if (event.code === 'Enter' && (event.metaKey || event.ctrlKey) && !writer.readOnly) { event.preventDefault(); open?.submit?.(); } });
   showSettings();
-  return { update, unfold, seen, showTarget, toggleFold, rewrite, addRecall, change: () => change(), render, today: () => today().length };
+  return { update, unfold, thought, setState, seen, showTarget, toggleFold, rewrite, addRecall, change: () => change(), render, today: () => today().length };
 }

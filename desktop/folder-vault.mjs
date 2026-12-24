@@ -217,7 +217,7 @@ export class FolderVault {
     if (!fs.existsSync(this.file(rel))) return { missing: true };
     return this.recordWork(() => {
       const full = this.growthFile(rel), there = this.loadGrowth(full), growth = mergeGrowth(there, readGrowth(value));
-      if (!holds(there, growth)) { this.writeJson(full, growth); this.noteGrowth(full); }
+      if (!holds(there, growth)) { this.writeJson(full, growth); this.noteGrowth(full); this.recordWork(() => this.watchRecords()); }
       return { growth };
     });
   }
@@ -558,7 +558,7 @@ export class FolderVault {
   watchFolder(folder, recursive) {
     const watcher = fs.watch(path.join(this.root, folder), { recursive }, (_event, name) => {
       if (name === null) this.rescan = true;
-      else { const rel = path.join(folder, name).split(path.sep).join('/'); if (rel.startsWith('.folio/growth/')) { if (!rel.endsWith('.json')) return; this.pendingGrowth = true; } else if (rel.startsWith('.folio/authorship/')) { if (!rel.endsWith('.json') && process.platform === 'linux') this.watchRecords(); if (rel.endsWith('.json')) this.pendingRecords.add(rel.slice(18)); else return; } else if (isHidden(rel)) return; else this.pending.add(rel); }
+      else { const rel = path.join(folder, name).split(path.sep).join('/'); if (rel.startsWith('.folio/growth/')) { if (!rel.endsWith('.json')) { if (process.platform === 'linux') this.recordWork(() => this.watchRecords()); return; } this.pendingGrowth = true; } else if (rel.startsWith('.folio/authorship/')) { if (!rel.endsWith('.json') && process.platform === 'linux') this.watchRecords(); if (rel.endsWith('.json')) this.pendingRecords.add(rel.slice(18)); else return; } else if (isHidden(rel)) return; else this.pending.add(rel); }
       this.schedule();
     });
     watcher.on('error', error => { if (recursive || !gone(error)) this.onError(error); });
@@ -572,8 +572,10 @@ export class FolderVault {
   /** Only needed on Linux, see watchFolder. */
   watchRecords() {
     if (process.platform !== 'linux' || this.closed || !this.watchers) return;
-    const top = '.folio/authorship'; this.ownFolder('authorship');
-    for (const entry of [top, ...fs.readdirSync(path.join(this.root, top), { recursive: true, withFileTypes: true }).filter(item => item.isDirectory()).map(item => path.relative(this.root, path.join(item.parentPath, item.name)))]) if (!this.watchers.has(entry)) try { this.watchFolder(entry, false); this.rescan = true; } catch (error) { if (!gone(error)) this.onError(error); }
+    for (const name of ['authorship', 'growth']) {
+      const top = '.folio/' + name; this.ownFolder(name);
+      for (const entry of [top, ...fs.readdirSync(path.join(this.root, top), { recursive: true, withFileTypes: true }).filter(item => item.isDirectory()).map(item => path.relative(this.root, path.join(item.parentPath, item.name)))]) if (!this.watchers.has(entry)) try { this.watchFolder(entry, false); this.rescan = true; } catch (error) { if (!gone(error)) this.onError(error); }
+    }
   }
   schedule(delay = 40) { this.timer ??= setTimeout(() => { this.timer = null; void this.check(); }, delay); }
   /** Look at the whole folder again, for example when the window gets focus. */

@@ -78,7 +78,7 @@ Folio는 노트의 글자마다 누가 썼는지를 네 가지로 나눠 기록�
 | `hash` | `text`를 UTF-8로 바꾼 값의 SHA-256(16진수) |
 | `text` | 기록이 설명하는 본문. BOM이 없고 줄바꿈은 `\n`입니다 |
 | `runs` | `[길이, 종류, 출처 ID]`. 종류는 `me`, `ai`, `quote`, `unknown`. 길이는 UTF-16 단위이고 합은 `text`의 길이와 같습니다 |
-| `origins` | 출처별 정보. `how`는 `declared`(붙여넣을 때 고름), `confirmed`(직접 확정), `corrected`(출처를 바로잡음, 그 뒤 확정한 글 포함), `human`(처음 읽을 때 `authorship: human`이던 글, 종류는 `unknown`), `property`, `callout`, `inline`, `paste`, `command`(`folio` 명령으로 씀). AI의 `text`는 처음 받은 글이며 고치거나 지워도 남습니다 |
+| `origins` | 출처별 정보. `how`는 `declared`(붙여넣을 때 고름), `confirmed`(직접 확정), `corrected`(출처를 바로잡음, 그 뒤 확정한 글 포함), `human`(처음 읽을 때 `authorship: human`이던 글, 종류는 `unknown`), `property`, `callout`, `inline`, `paste`, `command`(`folio` 명령으로 씀). 내 글의 `thought`, `rewritten`, `recalled`, `changed`는 [내 생각 키우기](growth.md)에서 직접 입력한 글입니다. AI의 `text`는 처음 받은 글이며 고치거나 지워도 남습니다 |
 
 `hash`가 지금 본문과 다르면 `text`와 지금 본문을 비교해 바뀌지 않은 글의 종류를 유지합니다. 다른 프로그램이 기록을 쓰면 출처 모름이던 글에 그 종류를 적용합니다. AI와 인용은 상대 기록에 출처를 바로잡은 표시(`corrected`)가 있을 때만 바뀝니다. 파일이 깨졌으면 본문의 표시만 따릅니다.
 

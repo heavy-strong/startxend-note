@@ -72,7 +72,7 @@ test('two programs that write the same file at the same moment lose nothing', as
 });
 
 test('links inside .folio are refused', async t => {
-  const root = folder(t, { '가.md': QUOTE }), outside = tempFolder(t); fs.mkdirSync(path.join(root, '.folio')); const { store, note, vault } = await openStore(t, root); fs.symlinkSync(outside, path.join(root, '.folio/growth'));
+  const root = folder(t, { '가.md': QUOTE }), outside = tempFolder(t); fs.mkdirSync(path.join(root, '.folio')); const { store, note, vault } = await openStore(t, root); fs.rmSync(path.join(root, '.folio/growth'), { recursive: true, force: true }); fs.symlinkSync(outside, path.join(root, '.folio/growth'));
   await store.addGrowth(note('가'), [entry('recall')]); assert.deepEqual(fs.readdirSync(outside), []); await vault.close(); await assert.rejects(openStore(t, root), /바로가기/);
 });
 

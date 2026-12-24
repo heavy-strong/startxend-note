@@ -91,7 +91,7 @@ export const guard = EditorState.transactionFilter.of(tr => {
  * `suggest(query)` returns titles for `[[`; `onChange(text, marks)` runs for every change of text or origin
  * except external ones; `onPaste(id, text)` when text of unknown origin arrives.
  */
-export function createEditor(parent, { onChange, onOpenLink, suggest, onPaste, onUnfold, onSelect, label = '마크다운 내용', hint = '여기에 쓰세요. [[ 를 입력하면 노트를 연결합니다.' }) {
+export function createEditor(parent, { onChange, onOpenLink, suggest, onPaste, onUnfold, onSelect, tabs = true, label = '마크다운 내용', hint = '여기에 쓰세요. [[ 를 입력하면 노트를 연결합니다.' }) {
   const editable = new Compartment();
   const ownLine = view => { if (!view.state.readOnly && needsLine(view.state)) { const at = view.state.doc.length; applyEdit(view, { from: at, insert: '\n' }, { kind: 'format' }, { selection: { anchor: at + 1 } }); } };
   const linkSource = context => {
@@ -114,7 +114,7 @@ export function createEditor(parent, { onChange, onOpenLink, suggest, onPaste, o
     autocompletion({ override: [linkSource], defaultKeymap: false, icons: false, interactionDelay: 0 }), placeholder(hint),
     // Suggestions that are not on the screen must not swallow the Escape that closes the note.
     Prec.highest(keymap.of([{ key: 'Escape', run: view => { if (!view.dom.querySelector('.cm-tooltip-autocomplete')) closeCompletion(view); return false; } }, ...completionKeymap])),
-    keymap.of([...closeBracketsKeymap, ...searchKeymap.filter(item => item.key !== 'Mod-Alt-g'), ...historyKeymap, ...defaultKeymap.filter(item => item.key !== 'Mod-Enter' && item.key !== 'Mod-i'), indentWithTab]),
+    keymap.of([...closeBracketsKeymap, ...searchKeymap.filter(item => item.key !== 'Mod-Alt-g'), ...historyKeymap, ...defaultKeymap.filter(item => item.key !== 'Mod-Enter' && item.key !== 'Mod-i'), ...(tabs ? [indentWithTab] : [])]),
     EditorView.contentAttributes.of({ 'aria-label': label, spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off' }),
     EditorView.updateListener.of(update => { const value = update.state.field(marks); if ((update.docChanged || value !== update.startState.field(marks)) && !update.transactions.every(tr => tr.annotation(origin)?.kind === 'external')) onChange(update.state.doc.toString(), value); }),
     authorship({ onPaste, skip: frontLength }), layer, guard, shownMarks.compute([marks, layer], state => dressed(state.field(marks), state.field(layer).pieces)),
