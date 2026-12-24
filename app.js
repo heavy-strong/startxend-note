@@ -1,6 +1,6 @@
 import { localDay, validateVault } from './core.js';
 import { editedSentences, follow, kindOf, LABELS, onlyKind, originOf, percentages, sentences, shares } from './authorship/core.js';
-import { answerPaste, confirmMine, updateOrigin } from './authorship/extension.js';
+import { answerPaste, confirmMine, correctOrigin, updateOrigin } from './authorship/extension.js';
 import { escapeHTML as esc, markdown } from './markdown.js';
 import { backlinks, buildIndex, dailyTemplate, folderTree, frontmatter, hasTag, inFolder, info, linkable, norm, renameLinks, resolve, search as searchNotes, snippet, templateChanges, templates } from './notes.js';
 import { createEditor, format } from './editor.js';
@@ -254,10 +254,16 @@ function askOrigin(id, text) {
 function confirmHere() {
   const { from, to } = editor.selection;
   if (from === to) return confirmNotes([current()], '이 노트');
-  const count = confirmMine(editor.view, from, to, { all: true });
-  toast(count ? '고른 글을 내 글로 확정했습니다. ⌘Z로 되돌릴 수 있습니다.' : '고른 글은 이미 내 글입니다.'); editor.view.focus();
+  const { count, kept } = confirmMine(editor.view, from, to);
+  toast([count ? '고른 글에서 출처를 모르던 부분을 내 글로 확정했습니다. ⌘Z로 되돌릴 수 있습니다.' : kept ? '' : '고른 글은 이미 내 글입니다.', kept ? 'AI 글과 인용은 그대로 두었습니다.' : ''].filter(Boolean).join('\n')); editor.view.focus();
 }
-/** Only text of unknown origin becomes 내 글; what is known to be AI or quoted needs a selection. */
+function correctHere() {
+  const { from, to } = editor.selection;
+  if (!$('#editor-dialog').open || from === to) return toast('출처가 잘못 표시된 글을 먼저 고르세요.');
+  const count = correctOrigin(editor.view, from, to);
+  toast(count ? '고른 글을 출처 모름으로 바꿨습니다. 내가 쓴 글이면 내 글로 확정하세요. ⌘Z로 되돌릴 수 있습니다.' : '고른 글은 이미 출처 모름입니다.', 5000); editor.view.focus();
+}
+/** Only text of unknown origin becomes 내 글. */
 function confirmNotes(notes, name) {
   const { count, undo } = store.confirm(notes); lastConfirm = undo;
   toast(count ? `${name}에서 출처를 모르던 글을 내 글로 확정했습니다${notes.length > 1 ? ` (노트 ${count}개)` : ''}.` : '출처를 모르는 글이 없습니다.', 10_000, count ? ['되돌리기', undoConfirm] : null);
@@ -283,8 +289,8 @@ async function ask(label, value = '') {
 }
 function download(name, data, type) { const url = URL.createObjectURL(new Blob([data], { type })), link = document.createElement('a'); link.href = url; link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
 let picking = 'note';
-const commands = [['새 노트', 'new', '⌘N'], ['오늘의 노트', 'daily', ''], ['템플릿 삽입', 'template', ''], ['그래프 뷰', 'graph', '⌘G'], ['편집·읽기 전환', 'mode', '⌘E'], ['출처 표시 전환', 'show', ''], ['고른 글이나 이 노트를 내 글로 확정', 'confirm', ''], ['이 폴더를 내 글로 확정', 'confirm-folder', ''], ['내 글 확정 되돌리기', 'undo-confirm', ''], ['테마 변경', 'theme', ''], ...(desktop ? [['다른 폴더 열기', 'vaults', '']] : []), ['설정', 'settings', '⌘,']];
-const run = id => ({ new: () => createNote(), daily, template: () => showSearch('', 'template'), graph: () => { $('#editor-dialog').close(); go('graph'); }, mode: toggleMode, show: nextShow, confirm: () => $('#editor-dialog').open ? confirmHere() : toast('먼저 노트를 여세요.'), 'confirm-folder': confirmFolder, 'undo-confirm': undoConfirm, theme, vaults: showVaults, settings: () => $('#settings-dialog').showModal() })[id]?.();
+const commands = [['새 노트', 'new', '⌘N'], ['오늘의 노트', 'daily', ''], ['템플릿 삽입', 'template', ''], ['그래프 뷰', 'graph', '⌘G'], ['편집·읽기 전환', 'mode', '⌘E'], ['출처 표시 전환', 'show', ''], ['고른 글이나 이 노트를 내 글로 확정', 'confirm', ''], ['고른 글의 출처 바로잡기', 'correct', ''], ['이 폴더를 내 글로 확정', 'confirm-folder', ''], ['내 글 확정 되돌리기', 'undo-confirm', ''], ['테마 변경', 'theme', ''], ...(desktop ? [['다른 폴더 열기', 'vaults', '']] : []), ['설정', 'settings', '⌘,']];
+const run = id => ({ new: () => createNote(), daily, template: () => showSearch('', 'template'), graph: () => { $('#editor-dialog').close(); go('graph'); }, mode: toggleMode, show: nextShow, confirm: () => $('#editor-dialog').open ? confirmHere() : toast('먼저 노트를 여세요.'), correct: correctHere, 'confirm-folder': confirmFolder, 'undo-confirm': undoConfirm, theme, vaults: showVaults, settings: () => $('#settings-dialog').showModal() })[id]?.();
 const confirmFolder = () => { if (section !== 'folder') return toast('먼저 왼쪽에서 폴더를 고르세요.'); $('#editor-dialog').close(); confirmNotes(active().filter(note => inFolder(note, filter)), `“${filter}” 폴더`); };
 const toggleMode = () => { if ($('#editor-dialog').open) setMode(mode() === 'preview' ? 'edit' : 'preview'); };
 function theme() { document.body.classList.toggle('dark'); remember('folio-theme', document.body.classList.contains('dark') ? 'dark' : 'light'); }
@@ -338,7 +344,7 @@ const actions = {
   'delete-note': async () => { const note = current(); if (await attempt(async () => { await store.trash(note); return true; })) { currentId = null; $('#editor-dialog').close(); toast('휴지통으로 이동했습니다. 복원할 수 있습니다.'); } },
   'export-note': () => download(current().title + '.md', current().content, 'text/markdown;charset=utf-8'), 'import-notes': () => ready && $('#file-input').click(),
   'show-vault': () => bridge.showVault?.(), 'switch-vault': () => { $('#settings-dialog').close(); void showVaults(); }, 'vault-choose': () => switchVault(() => bridge.choose()), 'vault-convert': () => switchVault(() => bridge.convert()), 'vault-close': () => $('#vault-dialog').close(),
-  'confirm-mine': confirmHere, 'confirm-folder': confirmFolder, 'show-originals': showOriginals,
+  'confirm-mine': confirmHere, 'correct-origin': correctHere, 'confirm-folder': confirmFolder, 'show-originals': showOriginals,
 };
 for (const [id, work] of Object.entries(actions)) listen('#' + id, 'click', work);
 listen(document, 'click', async event => {
@@ -371,7 +377,7 @@ listen('#vault-dialog', 'cancel', event => { if (!ready) event.preventDefault();
 listen('#note-title', 'change', commitTitle);
 listen('#origin-show', 'change', event => setShow(event.target.value));
 // Pressing these must not move the caret out of the text or drop the selection.
-for (const id of ['#paste-ask', '#confirm-mine']) listen(id, 'mousedown', event => { if (event.target.tagName !== 'INPUT') event.preventDefault(); });
+for (const id of ['#paste-ask', '#confirm-mine', '#correct-origin']) listen(id, 'mousedown', event => { if (event.target.tagName !== 'INPUT') event.preventDefault(); });
 listen('#note-title', 'keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); editor.view.focus(); } });
 listen('#note-folder', 'change', async event => { const note = current(); await attempt(() => store.move(note, { folder: event.target.value })); showPlace(); });
 listen('#preview', 'change', event => {

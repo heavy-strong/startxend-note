@@ -1,6 +1,6 @@
 // Notes in memory and their files. Every disk operation runs one after another, and
 // text that did not come from us is merged, never overwritten.
-import { adopt, confirmation, declared, fill, follow, fromRecord, kindOf, lengthOf, newId, overlay, paint, propertyChange, reversed, splice, toRecord, UNKNOWN } from './authorship/core.js';
+import { adopt, confirmation, declared, fill, follow, fromRecord, kindOf, lengthOf, overlay, paint, propertyChange, splice, toRecord, UNKNOWN } from './authorship/core.js';
 import { changesBetween, distance, merge3 } from './shared/merge.js';
 import { invalidTitle, pathKey } from './shared/names.js';
 
@@ -120,10 +120,10 @@ export class NoteStore {
   }
   /** Make everything of unknown origin in these notes 내 글. Returns the number of notes and a way back. */
   confirm(notes) {
-    const id = newId(), origins = { [id]: { kind: 'me', how: 'confirmed', time: new Date(this.now()).toISOString() } }, done = [];
+    const time = new Date(this.now()).toISOString(), done = [];
     for (const note of notes) {
       if (note.deleted || note.readonly) continue;
-      const marks = this.marksOf(note), pieces = confirmation(marks.runs, 0, note.content.length, id);
+      const marks = this.marksOf(note), { pieces, origins } = confirmation(marks, 0, note.content.length, time);
       if (!pieces.length) continue;
       this.setMarks(note, { runs: paint(marks.runs, pieces), origins: { ...marks.origins, ...origins } });
       done.push({ note, text: note.content, pieces }); this.on.marks(note);
@@ -132,9 +132,10 @@ export class NoteStore {
     const undo = () => {
       for (const { note, text, pieces } of done) {
         const record = this.record(note); if (!record || note.deleted) continue;
-        const before = follow({ runs: paint(splice([], [{ from: 0, to: 0, runs: fill(text.length, 'u:x') }]), reversed(pieces).map(({ from, to, expect }) => ({ from, to, mark: expect }))), origins: {} }, text, note.content);
+        // Where the confirmed text is now, and what each part was before.
+        const names = pieces.map(({ mark, expect }) => ({ mark, expect })), before = follow({ runs: paint(fill(text.length, 'n:x'), pieces.map(({ from, to }, i) => ({ from, to, mark: 'n:' + i }))), origins: {} }, text, note.content);
         const back = []; let at = 0;
-        for (const [length, mark] of before.runs) { if (mark === 'm:' + id) back.push({ from: at, to: at + length, mark: UNKNOWN, expect: 'm:' + id }); at += length; }
+        for (const [length, mark] of before.runs) { const name = names[mark.slice(2)]; if (name) back.push({ from: at, to: at + length, mark: name.expect, expect: name.mark }); at += length; }
         this.setMarks(note, { ...record.marks, runs: paint(record.marks.runs, back) }); this.on.marks(note);
       }
       this.schedule();

@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { history, indentMore, insertNewline, moveLineDown, moveLineUp, copyLineDown, redo, transposeChars, undo } from '@codemirror/commands';
 import { EditorState, Transaction } from '@codemirror/state';
-import { answerPaste, authorship, confirmMine, copied, evidence, marks, origin, setMarks } from '../authorship/extension.js';
+import { answerPaste, authorship, confirmMine, copied, correctOrigin, evidence, marks, origin, setMarks } from '../authorship/extension.js';
 import { adopt, each, edits, fill, follow, fromRecord, kindOf, lengthOf, splice, toRecord, UNKNOWN } from '../authorship/core.js';
 import { merge3 } from '../shared/merge.js';
 
@@ -57,7 +57,8 @@ function session(seed) {
       for (const char of theirs) if (truth.get(char) === 'a') loose.add(char);
       if (random() < .6) { const now = view.state.doc.toString(); const value = adopt(view.state.field(marks), now, fromRecord(toRecord(record, theirs)), theirs); view.dispatch({ effects: setMarks.of(value), annotations: Transaction.addToHistory.of(false) }); }
     },
-    confirm() { const { from, to } = range(), all = random() < .5; const { runs } = view.state.field(marks); each(runs, from, to, (a, b, mark) => { if (kindOf(mark) !== 'm' && (all || kindOf(mark) === 'u')) for (const char of view.state.sliceDoc(a, b)) confirmed.add(char); }); confirmMine(view, from, to, { all }); },
+    confirm() { const { from, to } = range(), { runs } = view.state.field(marks); each(runs, from, to, (a, b, mark) => { if (kindOf(mark) === 'u') for (const char of view.state.sliceDoc(a, b)) confirmed.add(char); }); confirmMine(view, from, to); },
+    correct() { const { from, to } = range(); for (const char of view.state.sliceDoc(from, to)) loose.add(char); correctOrigin(view, from, to); },
     reopen() { const now = view.state.doc.toString(), stored = fromRecord(JSON.parse(JSON.stringify(toRecord(view.state.field(marks), now)))); assert.deepEqual(stored.runs, view.state.field(marks).runs); },
   };
   const names = Object.keys(operations); let wrong = 0, lost = 0, checked = 0; const log = [];

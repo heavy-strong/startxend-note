@@ -3,7 +3,7 @@
 import { invertedEffects } from '@codemirror/commands';
 import { Annotation, EditorState, StateEffect, StateField, Transaction } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin } from '@codemirror/view';
-import { confirmation, describe, each, editedSentences, fill, kindOf, lengthOf, markAt, MINE, newId, originOf, paint, shared, slice, splice, UNKNOWN } from './core.js';
+import { confirmation, correction, describe, each, editedSentences, fill, kindOf, lengthOf, markAt, MINE, newId, originOf, paint, shared, slice, splice, UNKNOWN } from './core.js';
 
 /**
  * Where text came from when the app itself inserted it: `{ kind, runs?, origins? }`.
@@ -187,12 +187,11 @@ export function answerPaste(view, id, kind, details = {}) {
   return next;
 }
 export function updateOrigin(view, mark, details) { const id = originOf(mark), known = view.state.field(marks).origins[id]; if (known) view.dispatch({ effects: addOrigins.of({ [id]: { ...known, ...details } }), annotations: Transaction.addToHistory.of(false) }); }
-/** Make text 내 글 because the person says so. One step in the undo history. */
-export function confirmMine(view, from, to, options) {
-  const id = newId(), pieces = confirmation(view.state.field(marks).runs, from, to, id, options);
-  if (pieces.length) view.dispatch({ effects: [addOrigins.of({ [id]: { kind: 'me', how: 'confirmed', time: new Date().toISOString() } }), paintMarks.of(pieces)], userEvent: 'authorship.confirm' });
-  return pieces.reduce((sum, piece) => sum + piece.to - piece.from, 0);
-}
+const decide = (view, { pieces, origins }, userEvent) => { if (pieces.length) view.dispatch({ effects: [addOrigins.of(origins), paintMarks.of(pieces)], userEvent }); return pieces.reduce((sum, piece) => sum + piece.to - piece.from, 0); };
+/** Make 출처 모름 in a range 내 글. One step in the undo history. `kept` counts AI text and quotes, which stay. */
+export function confirmMine(view, from, to) { const change = confirmation(view.state.field(marks), from, to, new Date().toISOString()); return { count: decide(view, change, 'authorship.confirm'), kept: change.kept }; }
+/** Take a wrong label off a range, which makes it 출처 모름. One step in the undo history. */
+export function correctOrigin(view, from, to) { return decide(view, correction(view.state.field(marks), from, to, new Date().toISOString()), 'authorship.correct'); }
 
 // ── Display ────────────────────────────────────────────────────────────────
 const NAMES = { m: 'me', a: 'ai', q: 'quote', u: 'unknown' };

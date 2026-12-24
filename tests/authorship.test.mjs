@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { history, redo, undo } from '@codemirror/commands';
 import { EditorState, Transaction } from '@codemirror/state';
 import { adopt, declared, describe, each, editedSentences, fill, follow, fromRecord, kindOf, onlyKind, percentages, propertyChange, propertyFor, shares, toRecord } from '../authorship/core.js';
-import { answerPaste, authorship, confirmMine, evidence, marks, origin } from '../authorship/extension.js';
+import { answerPaste, authorship, confirmMine, correctOrigin, evidence, marks, origin } from '../authorship/extension.js';
 
 /** `[내]…[AI]…` as `m:내|a:…` for easy reading. */
 export const shown = (text, { runs }) => { const parts = []; each(runs, 0, text.length, (from, to, mark) => { const kind = kindOf(mark), last = parts.at(-1); if (last?.[0] === kind) last[1] += text.slice(from, to); else parts.push([kind, text.slice(from, to)]); }); return parts.map(part => part.join(':')).join('|'); };
@@ -47,12 +47,18 @@ test('AI 문장을 고치면 친 글자만 내 글이고, 고친 문장과 원�
   view.put(0, 2, '', 'delete.backward'); assert.equal(now().length, 2);
 });
 
-test('내 글로 확정: 선택한 곳은 모두, 노트 전체는 출처 모름만. 실행 취소로 되돌린다', () => {
+test('내 글로 확정: 고른 글이든 노트 전체든 출처 모름만 바꾼다. 실행 취소로 되돌린다', () => {
   const view = editor('옛 글 '); view.paste(4, 'AI 글'); answerPaste(view, 'p', 'ai', { kind: 'ai' });
-  confirmMine(view, 0, 8); assert.equal(view.shown, 'm:옛 글 |a:AI 글'); undo(view); assert.equal(view.shown, 'u:옛 글 |a:AI 글'); redo(view); assert.equal(view.shown, 'm:옛 글 |a:AI 글');
-  confirmMine(view, 4, 6, { all: true }); assert.equal(view.shown, 'm:옛 글 AI|a: 글'); undo(view); assert.equal(view.shown, 'm:옛 글 |a:AI 글');
+  assert.deepEqual(confirmMine(view, 0, 8), { count: 4, kept: 4 }); assert.equal(view.shown, 'm:옛 글 |a:AI 글'); undo(view); assert.equal(view.shown, 'u:옛 글 |a:AI 글'); redo(view); assert.equal(view.shown, 'm:옛 글 |a:AI 글');
+  assert.deepEqual(confirmMine(view, 4, 6), { count: 0, kept: 2 }); assert.equal(view.shown, 'm:옛 글 |a:AI 글');
+  view.paste(8, '인용'); answerPaste(view, 'p', 'quote', { kind: 'quote' }); assert.deepEqual(confirmMine(view, 0, 10), { count: 0, kept: 6 }); assert.equal(view.shown, 'm:옛 글 |a:AI 글|q:인용');
 });
-
+test('출처 바로잡기: 고른 글을 출처 모름으로 바꾸고, 그 뒤에만 확정할 수 있다', () => {
+  const view = editor(''); view.paste(0, '사실은 내 글'); answerPaste(view, 'p', 'ai', { kind: 'ai', text: '사실은 내 글' });
+  assert.equal(correctOrigin(view, 0, 3), 3); assert.equal(view.shown, 'u:사실은|a: 내 글'); undo(view); assert.equal(view.shown, 'a:사실은 내 글'); redo(view); assert.equal(view.shown, 'u:사실은|a: 내 글');
+  assert.deepEqual(confirmMine(view, 0, 7), { count: 3, kept: 4 }); assert.equal(view.shown, 'm:사실은|a: 내 글'); undo(view); assert.equal(view.shown, 'u:사실은|a: 내 글'); undo(view); assert.equal(view.shown, 'a:사실은 내 글');
+  assert.equal(correctOrigin(editor('모름'), 0, 2), 0);
+});
 test('이모지와 결합 문자는 나뉘지 않는다', () => {
   const at = (before, after) => shown(after, follow({ runs: fill(before.length, 'm'), origins: {} }, before, after));
   assert.equal(at('😀', '😁'), 'u:😁'); assert.equal(at('가😀나', '가😀😁나'), 'm:가😀|u:😁|m:나'); assert.equal(at('e', 'e\u0301'), 'm:e|u:\u0301');
@@ -72,8 +78,15 @@ test('다른 프로그램의 기록: 출처 모름은 채우고, 확정 없이 A
   const text = '하나 둘 셋', ours = { runs: [[3, 'u'], [3, 'a:x']], origins: { x: { kind: 'ai' } } }, all = (mark, origins = {}) => ({ runs: [[6, mark]], origins });
   assert.equal(shown(text, adopt(ours, text, all('a:y', { y: { kind: 'ai' } }), text)), 'a:하나 둘 셋');
   assert.equal(shown(text, adopt(ours, text, all('m'), text)), 'm:하나 |a:둘 셋');
-  assert.equal(shown(text, adopt(ours, text, all('m:c', { c: { kind: 'me', how: 'confirmed' } }), text)), 'm:하나 둘 셋');
-  assert.equal(shown(text, adopt({ ...ours, origins: { ...ours.origins, c: { kind: 'me', how: 'confirmed' } } }, text, all('m:c', { c: { kind: 'me', how: 'confirmed' } }), text)), 'm:하나 |a:둘 셋'); // undone here
+  const confirmed = { c: { kind: 'me', how: 'confirmed' } }, corrected = { c: { kind: 'unknown', how: 'corrected' } }, both = { d: { kind: 'me', how: 'corrected' } };
+  assert.equal(shown(text, adopt(ours, text, all('m:c', confirmed), text)), 'm:하나 |a:둘 셋'); // Confirming never covers AI text.
+  assert.equal(shown(text, adopt(ours, text, all('u:c', corrected), text)), 'u:하나 둘 셋'); assert.equal(shown(text, adopt(ours, text, all('m:d', both), text)), 'm:하나 둘 셋');
+  assert.equal(shown(text, adopt({ ...ours, origins: { ...ours.origins, ...corrected } }, text, all('u:c', corrected), text)), 'u:하나 |a:둘 셋'); // undone here
+  // A record from before the correction does not bring the wrong label back.
+  const fixed = { runs: [[6, 'u:c']], origins: corrected }; assert.equal(shown(text, adopt(fixed, text, all('a:y', { y: { kind: 'ai' } }), text)), 'u:하나 둘 셋');
+  assert.equal(shown(text, adopt(fixed, text, all('m'), text)), 'u:하나 둘 셋'); assert.equal(shown(text, adopt(fixed, text, all('m:d', both), text)), 'm:하나 둘 셋');
+  // Which of two equal passages was corrected cannot be known when the texts differ.
+  assert.equal(shown('같은 글\n같은 글', adopt({ runs: [[9, 'a:x']], origins: ours.origins }, '같은 글\n같은 글', { runs: [[4, 'm:d']], origins: both }, '같은 글')).includes('m:'), false);
   const twice = '같은 줄\n같은 줄'; assert.equal(shown(twice, adopt({ runs: [[5, 'u'], [4, 'm']], origins: {} }, twice, { runs: [[5, 'm'], [4, 'u']], origins: {} }, twice)), 'm:같은 줄\n|u:같은 줄');
 });
 

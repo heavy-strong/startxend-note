@@ -164,26 +164,26 @@ export function fromRecord(record, text = record?.text) {
   }
   return lengthOf(runs) === text.length ? { runs, origins: { ...origins } } : null;
 }
+/** The person said that a label was wrong; `how` stays when they confirm that text afterwards. */
+const isCorrected = (mark, origins) => origins[originOf(mark)]?.how === 'corrected';
 /**
  * Take in marks that another writer recorded. 출처 모름 may become what they declare. AI and 인용
- * never become 내 글, unless the person confirmed it there; `ours.origins` knows confirmations undone here.
+ * change only if the person corrected the label there; `ours.origins` knows corrections undone here.
  */
 export function adopt(ours, text, theirs, theirText) {
   const same = theirText === text, pieces = [];
-  const confirmed = mark => kindOf(mark) === MINE && theirs.origins[originOf(mark)]?.how === 'confirmed' && !ours.origins[originOf(mark)];
+  // Which of two equal passages is meant cannot be known, so only a unique one may become 내 글.
+  const unclear = (mark, from, to) => { if (same || kindOf(mark) !== MINE) return false; const part = text.slice(from, to); return text.indexOf(part) !== text.lastIndexOf(part); };
   const compare = (from, length, theirFrom) => each(theirs.runs, theirFrom, theirFrom + length, (start, end, mark) => {
-    const at = from + start - theirFrom;
+    const at = from + start - theirFrom, corrected = isCorrected(mark, theirs.origins) && !ours.origins[originOf(mark)];
     each(ours.runs, at, at + end - start, (a, b, old) => {
-      if (old === mark) return;
+      if (old === mark || unclear(mark, a, b)) return;
       const oldKind = kindOf(old), kind = kindOf(mark);
-      if (confirmed(mark)) { pieces.push({ from: a, to: b, mark }); return; }
-      if (oldKind === 'a' || oldKind === 'q') return;
+      if (corrected) { pieces.push({ from: a, to: b, mark }); return; }
+      // Their record may be older than a correction made here.
+      if (oldKind === 'a' || oldKind === 'q' || isCorrected(old, ours.origins)) return;
       // Their description of exactly this text knows better than our comparison which part is new.
-      if (same) { if (oldKind === UNKNOWN || !originOf(old)) pieces.push({ from: a, to: b, mark }); return; }
-      if (oldKind !== UNKNOWN || kind === UNKNOWN) return;
-      // Which of two equal passages is meant cannot be known, so only a unique one may become 내 글.
-      if (kind === MINE) { const part = text.slice(a, b); if (text.indexOf(part) !== text.lastIndexOf(part)) return; }
-      pieces.push({ from: a, to: b, mark });
+      if (same ? oldKind === UNKNOWN || !originOf(old) : oldKind === UNKNOWN && kind !== UNKNOWN) pieces.push({ from: a, to: b, mark });
     });
   });
   if (same) compare(0, text.length, 0);
@@ -194,13 +194,27 @@ export function adopt(ours, text, theirs, theirText) {
 }
 
 // ── Decisions by the person ────────────────────────────────────────────────
-/** Pieces that make a range 내 글. Without `all`, only 출처 모름 is touched. */
-export function confirmation(runs, from, to, id, { all = false } = {}) {
-  const pieces = [];
-  each(runs, from, to, (start, end, old) => { if (kindOf(old) === UNKNOWN || (all && kindOf(old) !== MINE)) pieces.push({ from: start, to: end, mark: 'm:' + id, expect: old }); });
-  return pieces;
+/**
+ * Make 출처 모름 in a range 내 글. AI and 인용 stay: they become 내 글 only when they are written anew.
+ * `kept` is how many characters stayed for that reason.
+ */
+export function confirmation({ runs, origins }, from, to, time) {
+  const pieces = [], added = {}, ids = {}; let kept = 0;
+  each(runs, from, to, (start, end, old) => {
+    if (kindOf(old) === 'a' || kindOf(old) === 'q') kept += end - start;
+    if (kindOf(old) !== UNKNOWN) return;
+    const how = isCorrected(old, origins) ? 'corrected' : 'confirmed';
+    if (!ids[how]) added[ids[how] = newId()] = { kind: 'me', how, time };
+    pieces.push({ from: start, to: end, mark: 'm:' + ids[how], expect: old });
+  });
+  return { pieces, origins: added, kept };
 }
-export const reversed = pieces => pieces.map(({ from, to, mark, expect }) => ({ from, to, mark: expect, expect: mark }));
+/** Take a wrong label off a range. The text is 출처 모름 afterwards, whatever it was. */
+export function correction({ runs }, from, to, time) {
+  const pieces = [], id = newId();
+  each(runs, from, to, (start, end, old) => { if (kindOf(old) !== UNKNOWN) pieces.push({ from: start, to: end, mark: 'u:' + id, expect: old }); });
+  return { pieces, origins: pieces.length ? { [id]: { kind: 'unknown', how: 'corrected', time } } : {} };
+}
 
 // ── Reading ────────────────────────────────────────────────────────────────
 /** Share of each kind in the visible characters below the properties. */
@@ -243,7 +257,7 @@ export function editedSentences(text, offset, { runs, origins }) {
 /** `AI · claude · 2026-12-09`, for labels. */
 export function describe(mark, origins) {
   const origin = origins[originOf(mark)] ?? {}, kind = kindOf(mark);
-  return [LABELS[kind], origin.tool, origin.model, origin.source, kind === MINE ? { confirmed: '직접 확정', declared: '붙여넣을 때 고름', property: '속성에 표시됨' }[origin.how] : '', origin.time?.slice(0, 10)].filter(Boolean).join(' · ');
+  return [LABELS[kind], origin.tool, origin.model, origin.source, kind === MINE ? { confirmed: '직접 확정', corrected: '출처를 바로잡고 확정', declared: '붙여넣을 때 고름', property: '속성에 표시됨' }[origin.how] : '', origin.time?.slice(0, 10)].filter(Boolean).join(' · ');
 }
 
 // ── The `authorship` property ──────────────────────────────────────────────
@@ -267,6 +281,6 @@ export function propertyChange(text, runs) {
 /** Every mark of `extra` that says more than 출처 모름, laid over what is still unknown. */
 export function overlay(marks, extra) {
   const pieces = [];
-  each(extra.runs, 0, lengthOf(extra.runs), (from, to, mark) => { if (kindOf(mark) !== UNKNOWN) each(marks.runs, from, to, (a, b, old) => { if (kindOf(old) === UNKNOWN) pieces.push({ from: a, to: b, mark }); }); });
+  each(extra.runs, 0, lengthOf(extra.runs), (from, to, mark) => { if (kindOf(mark) !== UNKNOWN) each(marks.runs, from, to, (a, b, old) => { if (kindOf(old) === UNKNOWN && !isCorrected(old, marks.origins)) pieces.push({ from: a, to: b, mark }); }); });
   return pieces.length ? { runs: paint(marks.runs, pieces), origins: { ...extra.origins, ...marks.origins } } : marks;
 }
