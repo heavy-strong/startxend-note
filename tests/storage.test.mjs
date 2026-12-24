@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
 
 const make = (id, content, extra = {}) => ({ id, title: id, content, folder: '', tags: [], created: 1, updated: 2, ...extra });
 const vaultOf = (...notes) => ({ notes, folders: [] });
@@ -125,4 +129,29 @@ test('web: two tabs merge instead of losing the second one', async () => {
   one.vault.notes[0].content = '탭 1'; one.adapter.saveVault(one.vault); await one.adapter.flushVault();
   two.vault.notes[1].content = '탭 2'; two.adapter.saveVault(two.vault); await two.adapter.flushVault();
   assert.deepEqual(JSON.parse(localStorage.getItem('folio-vault-v1')).notes.map(n => n.content), ['탭 1', '탭 2']);
+});
+test('a vault file that disappears while the app is open is written again with every note', async t => {
+  const { VaultFile } = createRequire(import.meta.url)('../desktop/vault.cjs');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'folio-missing-')); t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  machine(); const file = new VaultFile(directory); file.save({ notes: Array.from({ length: 100 }, (_, i) => make('n' + i, '글 ' + i)), folders: ['업무'] }, null);
+  globalThis.window = { folioDesktop: { loadVault: async () => file.load(), savePatch: async (patch, revision) => file.savePatch(patch, revision), onCloseRequested() {} } };
+  const adapter = await import(`../storage.js?missing=${crypto.randomUUID()}`); const { vault } = await adapter.loadVault();
+  fs.renameSync(file.file, file.file + '.moved');
+  vault.notes[3].content = '고친 글'; adapter.saveVault(vault); await adapter.flushVault();
+  const disk = JSON.parse(fs.readFileSync(file.file, 'utf8'));
+  assert.equal(vault.notes.length, 100); assert.equal(disk.notes.length, 100); assert.deepEqual(disk.folders, ['업무']); assert.equal(disk.notes.find(n => n.id === 'n3').content, '고친 글');
+});
+test('a journal older than the disk does not push the newer text into a copy', async () => {
+  const pc = machine(vaultOf(make('a', '최신 글', { updated: 30 })));
+  pc.values.set('folio-journal-v2', JSON.stringify({ base: [make('a', '처음', { updated: 10 })], patch: { notes: [make('a', '예전 글', { updated: 20 })], removed: [], folders: null } }));
+  const { adapter } = await pc.launch(); const { vault } = await adapter.loadVault(); await adapter.flushVault();
+  assert.equal(vault.notes.find(n => n.id === 'a').content, '최신 글'); assert.equal(content(pc.disk, 'a'), '최신 글');
+  assert.ok(pc.disk.vault.notes.some(n => n.content === '예전 글' && n.title.includes('충돌 사본')));
+});
+test('the web vault is written again completely when its entry disappears', async () => {
+  const values = new Map([['folio-vault-v1', JSON.stringify(vaultOf(make('a', '하나'), make('b', '둘')))]]);
+  globalThis.window = {}; globalThis.localStorage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+  const adapter = await import(`../storage.js?web=${crypto.randomUUID()}`); const { vault } = await adapter.loadVault();
+  values.delete('folio-vault-v1'); vault.notes.find(n => n.id === 'a').content = '고침'; adapter.saveVault(vault); await adapter.flushVault();
+  assert.equal(vault.notes.length, 2); assert.deepEqual(JSON.parse(values.get('folio-vault-v1')).notes.map(n => n.content).sort(), ['고침', '둘']);
 });

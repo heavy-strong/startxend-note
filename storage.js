@@ -70,7 +70,7 @@ export async function loadVault() {
     }
   }
   if (!journal || isEmpty(journal.patch)) { localStorage.removeItem(LEGACY_RECOVERY); return { vault: disk, recovered: 0 }; }
-  const result = merge(disk, journal.base, journal.patch);
+  const result = merge(disk, journal.base, journal.patch, { keepNewer: true });
   const recovered = changes(base, result.vault).notes.length;
   // The journal stays until the recovered notes are safely on disk.
   if (recovered) saveVault(result.vault);
@@ -120,7 +120,11 @@ async function commit() {
     const reply = await backend.read();
     // Recompute after the await so that typing during the read is included.
     const mine = changes(previous, live);
+    const lost = previous.notes.size > 0 && reply.vault === null;
     const disk = readDisk(reply);
+    // A missing file is not a decision to delete every note. The base is empty now, so the next
+    // round writes the whole vault from memory.
+    if (lost) continue;
     const { vault, conflicts } = merge(disk, previous, mine);
     live.notes = vault.notes; live.folders = vault.folders;
     merged(conflicts);

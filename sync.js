@@ -32,8 +32,9 @@ export function advance(base, patch) {
  * Apply our patch on top of a disk version that somebody else changed.
  * When both sides edited one note, ours keeps the ID (it may be open in the
  * editor) and the disk version is kept next to it as a separate note.
+ * With `keepNewer`, for a journal that may be old, the later of the two keeps the ID.
  */
-export function merge(disk, base, patch, newId = () => crypto.randomUUID()) {
+export function merge(disk, base, patch, { newId = () => crypto.randomUUID(), keepNewer = false } = {}) {
   const notes = new Map((disk?.notes ?? []).map(note => [note.id, note]));
   const added = [];
   let conflicts = 0;
@@ -43,6 +44,7 @@ export function merge(disk, base, patch, newId = () => crypto.randomUUID()) {
     if (!theirs) { added.push(mine); continue; }
     if (!sameNote(theirs, mine) && !sameNote(theirs, before)) {
       conflicts++;
+      if (keepNewer && theirs.updated > mine.updated) { added.push({ ...mine, id: newId(), title: `${mine.title} (충돌 사본)` }); continue; }
       added.push({ ...theirs, id: newId(), title: `${theirs.title} (충돌 사본)` });
     }
     notes.set(mine.id, mine);
