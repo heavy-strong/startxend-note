@@ -57,6 +57,9 @@ export default class FolioAuthorship extends Plugin {
     this.registerEvent(vault.on('create', file => { if (file instanceof TFile) notes.added(file.path); }));
     this.registerEvent(vault.on('delete', file => { if (file instanceof TFile) void notes.guard(() => notes.removed(file.path)); }));
     this.registerEvent(vault.on('rename', (file, from) => { if (!(file instanceof TFile) || file.extension !== 'md') return; notes.renamed(from, file.path); for (const [view, path] of this.views) if (path === from) this.views.set(view, file.path); }));
+    // Obsidian does not look at the file again before it writes. `write` is put back when the plugin is turned off.
+    const { write } = adapter, own = Object.hasOwn(adapter, 'write'), watched = function (path, data, ...rest) { notes.quiet(() => notes.beforeWrite(path, data)); return write.call(this, path, data, ...rest); };
+    adapter.write = watched; this.register(() => { if (adapter.write !== watched) return; if (own) adapter.write = write; else delete adapter.write; });
     this.registerEvent(this.app.workspace.on('active-leaf-change', () => this.showShares())); this.registerEvent(this.app.workspace.on('file-open', () => this.showShares()));
     this.app.workspace.iterateAllLeaves(leaf => { if (leaf.view instanceof MarkdownView) { const cm = leaf.view.editor?.cm; if (cm) this.attach(cm); this.redraw(leaf.view); } });
     this.showShares();

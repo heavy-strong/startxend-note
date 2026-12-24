@@ -47,6 +47,7 @@ export function showOrigins(el, { text, marks }, lineFrom, lineTo) {
   let before = null;
   for (const [block, parts] of found) {
     const all = new Set(parts.map(([, mark]) => kindOf(mark))), main = ['a', 'q', 'u', 'm'].find(kind => all.has(kind)), told = parts.map(([, mark]) => mark).filter(mark => 'aq'.includes(kindOf(mark))), first = told.find(mark => mark !== before);
+    if (block !== el && !block.matches('td, th') && !block.querySelector('ul, ol')) block.dataset.folioKinds = [...all].join(''); // Can be left out as a whole.
     if (main !== MINE) block.classList.add('folio-line', 'folio-line-' + NAMES[main]); if (all.size > 1) block.classList.add('folio-mixed');
     const edited = all.has('a') && editedSentences(parts.map(([part]) => part).join(''), 0, { runs: parts.map(([part, mark]) => [part.length, mark]), origins }).length;
     const label = [first ? describe(first, origins) : '', edited ? 'AI 글을 고침' : ''].filter(Boolean).join(' · '); if (label) block.dataset.folioFrom = label;

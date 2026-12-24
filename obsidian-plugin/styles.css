@@ -26,7 +26,7 @@ body[data-folio-show=m] :is(.folio-from-ai, .folio-from-quote, .folio-from-unkno
 body[data-folio-show=m] [data-folio-kinds]:not([data-folio-kinds=''], [data-folio-kinds*=m]), body[data-folio-show=a] [data-folio-kinds]:not([data-folio-kinds=''], [data-folio-kinds*=a]) { display: none; }
 body[data-folio-show=off] :is(.from-ai, .from-quote, .from-unknown, .ai-edited, .folio-from-ai, .folio-from-quote, .folio-from-unknown) { background: none !important; text-decoration: none !important; border: 0 !important; }
 body[data-folio-show=off] .markdown-source-view.mod-cm6 .cm-line:is(.line-from-ai, .line-from-quote, .line-from-unknown):not(.HyperMD-quote)::before, body[data-folio-show=off] .folio-line::before,
-body[data-folio-show=off] .markdown-source-view.mod-cm6 .cm-line[data-from]::after, body[data-folio-show=off] .folio-line::after { content: none; }
+body[data-folio-show=off] .markdown-source-view.mod-cm6 .cm-line[data-from]::after, body[data-folio-show=off] .folio-line::after, body[data-folio-show=m] .folio-line::after { content: none; }
 body[data-folio-show=off] .markdown-source-view.mod-cm6 .cm-line.HyperMD-quote { box-shadow: none; }
 body[data-folio-show=off] .markdown-rendered pre.folio-line { border-left: 0; }
 .folio-ask { position: absolute; left: 0; right: 0; bottom: 0; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 24px; background: var(--background-primary); border-top: 1px solid var(--background-modifier-border); font-size: var(--font-ui-small); }

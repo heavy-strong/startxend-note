@@ -82,3 +82,16 @@ test('플러그인만 켜고 읽으면 노트도 기록도 바뀌지 않는다',
   const root = tempFolder(t); put(root, '가.md', '\ufeff글\r\n둘\r\n'); put(root, '나.md', '> [!ai] 예\n> 글\n'); const before = ['가.md', '나.md'].map(name => fs.readFileSync(path.join(root, name)).toString('hex')), { notes } = await plugin(t, root);
   assert.equal(open(notes, '가.md').text, '글\n둘\n'); assert.match(seen(open(notes, '나.md')), /^a:/); await sleep(200); notes.close(); assert.deepEqual(['가.md', '나.md'].map(name => fs.readFileSync(path.join(root, name)).toString('hex')), before); assert.ok(!fs.existsSync(path.join(root, '.folio/authorship/가.json')));
 });
+test('Obsidian이 놓친 밖의 글도 편집 화면에 들어오고, 직접 쓴 글은 빠지지 않는다', async t => {
+  const root = tempFolder(t); put(root, '가.md', '첫 줄\n\n끝\n'); const { notes, told } = await plugin(t, root), mine = open(notes, '가.md'); notes.missed = 150; const front = text => notes.edited(mine, mine.text.replace('\n', text + '\n'), follow(mine.marks, mine.text, mine.text.replace('\n', text + '\n')));
+  // Right after our own save, and the editor never shows it.
+  front('A'); await save(root, mine, notes); put(root, '가.md', mine.text + '밖1\n'); await notes.modified('가.md'); assert.ok(await until(() => mine.text === '첫 줄A\n\n끝\n밖1\n', 2000), mine.text); await save(root, mine, notes);
+  // The same, but the person goes on typing before that.
+  front('B'); await save(root, mine, notes); put(root, '가.md', mine.text + '밖2\n'); await notes.modified('가.md'); front('C'); await save(root, mine, notes); assert.equal(mine.text, '첫 줄ABC\n\n끝\n밖1\n밖2\n'); await save(root, mine, notes);
+  // Started from the text before our save, seen after it.
+  const before = mine.text; front('D'); await save(root, mine, notes); front('E'); put(root, '가.md', before + '밖3\n'); await notes.modified('가.md'); await save(root, mine, notes); assert.equal(mine.text, '첫 줄ABCDE\n\n끝\n밖1\n밖2\n밖3\n'); await save(root, mine, notes);
+  // Written just before our save, when no event has been handled yet.
+  front('F'); put(root, '가.md', mine.disk + '밖4\n'); notes.beforeWrite('가.md'); await save(root, mine, notes); assert.equal(mine.text, '첫 줄ABCDEF\n\n끝\n밖1\n밖2\n밖3\n밖4\n'); assert.deepEqual(told.copies, []);
+  // Written between our save and the report about it.
+  await save(root, mine, notes); front('G'); notes.beforeWrite('가.md', mine.text); put(root, '가.md', mine.text + '밖5\n'); await notes.modified('가.md'); assert.ok(await until(() => mine.text === '첫 줄ABCDEFG\n\n끝\n밖1\n밖2\n밖3\n밖4\n밖5\n', 2000), mine.text); assert.deepEqual(told.copies, []);
+});
