@@ -11,7 +11,7 @@ contextBridge.exposeInMainWorld('folioDesktop', {
   create: (folder, title, text, dates) => ipcRenderer.invoke('folio:create', folder, title, text, dates),
   move: (path, folder, title) => ipcRenderer.invoke('folio:move', path, folder, title),
   mkdir: folder => ipcRenderer.invoke('folio:mkdir', folder),
-  trash: (path, baseHash) => ipcRenderer.invoke('folio:trash', path, baseHash),
+  trash: (path, baseHash, record) => ipcRenderer.invoke('folio:trash', path, baseHash, record),
   restore: id => ipcRenderer.invoke('folio:restore', id),
   purge: id => ipcRenderer.invoke('folio:purge', id),
   setStarred: paths => ipcRenderer.invoke('folio:setStarred', paths),

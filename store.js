@@ -4,7 +4,7 @@ import { adopt, confirmation, declared, fill, follow, fromRecord, kindOf, length
 import { changesBetween, distance, merge3 } from './shared/merge.js';
 import { invalidTitle, pathKey } from './shared/names.js';
 
-const SAVE_DELAY = 400, MAX_DELAY = 2000, RETRY = 5000;
+const SAVE_DELAY = 400, MAX_DELAY = 2000, RETRY = 5000, RECORD_RETRY = 30_000;
 const RECENT = 10_000;      // How long an older version may still be what another app started from.
 export const BUSY = 6000;   // Obsidian saves about every 2 s while typing; three times that means it stopped.
 const TYPING = 3000;
@@ -23,6 +23,7 @@ export class NoteStore {
     this.on = { text() {}, marks() {}, settled: () => true, list() {}, status() {}, notice() {}, ...on };
     this.notes = []; this.folders = []; this.records = new Map(); this.queue = Promise.resolve(); this.count = 0;
     this.kept = []; // journal entries that could not be brought back yet
+    this.recordRetry = RECORD_RETRY; this.recordTimer = null; // records that could not be written
     this.missed = []; this.retry = RETRY; // reports from outside that could not be taken in yet
     bridge.onChange(change => this.enqueue(() => this.external(change)).catch(error => this.on.status('error', error)));
   }
@@ -37,7 +38,7 @@ export class NoteStore {
     return note;
   }
   /** A note we just wrote together with its record. */
-  addWith(file, marks) { const note = this.add(file); Object.assign(this.record(note), { stored: {}, marks, savedMarks: marks }); return note; }
+  addWith(file, marks) { const note = this.add(file); Object.assign(this.record(note), { stored: {}, marks, savedMarks: marks }); this.recordResult(note, file); return note; }
   async load() {
     const vault = await this.bridge.open();
     this.root = vault.root; this.name = vault.name; this.folders = vault.folders;
@@ -46,7 +47,6 @@ export class NoteStore {
     for (const file of vault.notes) this.add(file).star = starred.has(pathKey(file.path));
     for (const item of vault.trash) this.add(item, { deleted: true });
     const count = await this.recover();
-    this.keepClaims();
     return count;
   }
   /** Edits that a crash or a failed save kept from the disk. */
@@ -55,9 +55,12 @@ export class NoteStore {
     for (const entry of this.journal?.read(this.root) ?? []) {
       const note = this.byPath(entry.path);
       const kept = entry.record && fromRecord(entry.record, entry.text);
-      if (note && !note.readonly && note.content === entry.text) { if (kept) { this.setMarks(note, adopt(kept, entry.text, this.marksOf(note), entry.text)); this.schedule(); } continue; }
+      const recordOnly = entry.text === entry.base; // Only the record was missing, so the file is right as it is.
+      if (recordOnly && (!note || note.readonly)) continue;
+      if (recordOnly && note.content !== entry.text) { if (kept) { const marks = this.marksOf(note); this.setMarks(note, adopt(marks, note.content, kept, entry.text)); this.schedule(); } continue; }
+      if (note && !note.readonly && note.content === entry.text) { if (kept) { this.setMarks(note, this.withDisk(kept, entry.text, note)); this.schedule(); } continue; }
       try {
-        if (!note) { const marks = kept ?? declared(entry.text, { property: 'ai' }); this.addWith(await this.bridge.create(...split(entry.path), entry.text, { record: toRecord(marks, entry.text) }), marks); }
+        if (!note) { const marks = kept ?? declared(entry.text); this.addWith(await this.bridge.create(...split(entry.path), entry.text, { record: toRecord(marks, entry.text) }), marks); }
         else if (note.readonly) await this.keepCopy(note, entry.text, 'journal', kept);
         else {
           const { text, conflict } = merge3(entry.base, entry.text, note.content);
@@ -67,8 +70,7 @@ export class NoteStore {
           if (unsure && entry.at < note.updated) await this.keepCopy(note, entry.text, 'journal', kept);
           else {
             if (unsure) await this.keepCopy(note, note.content, conflict ? 'conflict' : 'replaced');
-            const disk = this.marksOf(note);
-            this.setMarks(note, kept ? adopt(follow(kept, entry.text, text), text, disk, note.content) : follow(disk, note.content, text));
+            this.setMarks(note, kept ? this.withDisk(follow(kept, entry.text, text), text, note) : follow(this.marksOf(note), note.content, text));
             note.content = text;
           }
         }
@@ -90,25 +92,18 @@ export class NoteStore {
     const record = this.record(note);
     if (record.marks) return record.marks;
     const { stored } = record, text = note.content, known = stored && fromRecord(stored, stored.text ?? text);
-    // Without a usable record the note's own marks count. `human` only if there never was a record.
-    let marks = known ? follow(known, stored.text ?? text, text) : declared(text, { property: stored ? 'ai' : true });
+    // Without a usable record the note's own marks count.
+    let marks = known ? follow(known, stored.text ?? text, text) : declared(text);
     if (known && marks !== known) marks = overlay(marks, declared(text, { property: false }));
     record.stored = stored && {};
     return record.marks = record.savedMarks = marks;
   }
+  /** Marks from the journal together with what the disk says. A note without a record says nothing about its text. */
+  withDisk(marks, text, note) { const disk = this.marksOf(note); return this.record(note).stored ? adopt(marks, text, disk, note.content) : overlay(marks, declared(text, { property: false })); }
   setMarks(note, marks) { const record = this.record(note); this.marksOf(note); record.marks = marks; }
   marksDirty(note) {
     const record = this.record(note);
     return !note.deleted && !note.readonly && record.marks !== record.savedMarks && (Boolean(record.stored) || record.marks.runs.some(([, mark]) => kindOf(mark) !== UNKNOWN));
-  }
-  /**
-   * `authorship: human` vouches for the text as it is now, not for what others add later, so keep
-   * a record of it from the first time we see it.
-   */
-  keepClaims() {
-    let any = false;
-    for (const note of this.notes) { const record = this.record(note); if (note.deleted || note.readonly || record.stored || !/^authorship:\s*["']?human/im.test(note.content.slice(0, 5000))) continue; this.marksOf(note); record.savedMarks = null; any = true; }
-    if (any) this.schedule();
   }
   /** Another writer's record for a note. */
   absorbRecord(note, stored) {
@@ -162,8 +157,20 @@ export class NoteStore {
     this.record(note).typedAt = this.now();
     this.schedule();
   }
+  /** After a try to write the record: false means it is still only here, and in the journal. */
+  recordResult(note, { recordFailed }) {
+    const record = this.record(note); record.blocked = Boolean(recordFailed);
+    if (!recordFailed) return true;
+    if (record.marks === record.savedMarks) record.savedMarks = null;
+    if (!this.recordsFailing) { this.recordsFailing = true; this.on.notice('출처 기록을 저장하지 못했습니다. 노트 내용은 저장되며, 기록은 임시로 보관하고 저장될 때까지 다시 시도합니다.'); }
+    this.recordTimer ??= setTimeout(() => {
+      this.recordTimer = null;
+      void this.enqueue(async () => { for (const item of this.records.values()) item.blocked = false; await this.saveDirty(); if (!this.recordTimer) this.recordsFailing = false; }).catch(() => {});
+    }, this.recordRetry);
+    return false;
+  }
   isDirty(note) { return !note.deleted && !note.readonly && note.content !== this.record(note).base; }
-  isUnsaved(note) { return this.isDirty(note) || this.marksDirty(note); }
+  isUnsaved(note) { return this.isDirty(note) || (this.marksDirty(note) && !this.record(note).blocked); }
   hasUnsaved() { return this.notes.some(note => this.isUnsaved(note)); }
   /**
    * One note is edited in one app at a time: text that is being typed elsewhere can be lost
@@ -199,11 +206,11 @@ export class NoteStore {
   }
   /** Remember unsaved text outside the files. Synchronous, so it also works while the page closes. */
   writeJournal() {
-    const dirty = this.notes.filter(note => this.isUnsaved(note)).map(note => ({ path: note.path, base: this.record(note).base, text: note.content, at: this.now(), record: { ...toRecord(this.marksOf(note), note.content), text: undefined } }));
+    const dirty = this.notes.filter(note => this.isDirty(note) || this.marksDirty(note)).map(note => ({ path: note.path, base: this.record(note).base, text: note.content, at: this.now(), record: { ...toRecord(this.marksOf(note), note.content), text: undefined } }));
     try { this.journal?.write(this.root, [...this.kept, ...dirty]); this.unprotected = false; } catch { this.unprotected = true; }
   }
-  /** Everything is on disk, except entries that could not be brought back at the start. */
-  settleJournal() { if (this.kept.length) this.writeJournal(); else this.journal?.clear(this.root); }
+  /** All text is on disk, except entries that could not be brought back at the start. Records may still wait. */
+  settleJournal() { if (this.kept.length || this.notes.some(note => this.marksDirty(note))) this.writeJournal(); else this.journal?.clear(this.root); }
   async saveNote(note) {
     const record = this.record(note);
     for (let attempt = 0; attempt < 20; attempt++) {
@@ -211,6 +218,7 @@ export class NoteStore {
       if (!this.isUnsaved(note)) return;
       if (!this.isDirty(note)) {
         const { marks } = record, result = await this.bridge.saveRecord(note.path, toRecord(marks, note.content));
+        if (!this.recordResult(note, result)) return;
         if (result.record) { this.absorbRecord(note, result.record); continue; }
         record.savedMarks = marks; record.stored = {};
         if (result.missing) return; // Its deletion will be noticed.
@@ -227,13 +235,13 @@ export class NoteStore {
       }
       if (result.missing) {
         const file = await this.bridge.create(note.folder, note.title, text, { format: record.format, record: toRecord(marks, text) });
-        Object.assign(record, { hash: file.hash, seq: file.seq ?? record.seq, base: file.text, recent: [], emptied: null, savedMarks: marks, stored: {} }); this.place(note, file.path);
+        Object.assign(record, { hash: file.hash, seq: file.seq ?? record.seq, base: file.text, recent: [], emptied: null, savedMarks: marks, stored: {} }); this.recordResult(note, file); this.place(note, file.path);
         this.on.notice(`“${note.title}” 파일이 사라져서 다시 만들었습니다.`); this.on.list();
         return;
       }
       record.recent.push({ text: record.base, at: this.now() });
       this.replaced(record); record.base = text; record.hash = result.hash; record.seq = result.seq ?? record.seq; record.stored = {};
-      if (result.record) { this.absorbRecord(note, result.record); if (record.marks === marks) record.savedMarks = null; } else record.savedMarks = marks;
+      if (result.record) { this.absorbRecord(note, result.record); if (record.marks === marks) record.savedMarks = null; } else if (this.recordResult(note, result)) record.savedMarks = marks;
     }
     if (this.isDirty(note)) throw new Error(`“${note.title}” 노트가 계속 바뀌어 저장하지 못했습니다.`);
   }
@@ -349,7 +357,6 @@ export class NoteStore {
   async takeMissed() {
     const list = this.missed; this.missed = [];
     for (const { file, late, note } of list) if (!note || this.notes.includes(note)) await this.take(file, { late, note });
-    this.keepClaims();
     if (list.length && !this.missed.length) { this.on.list(); if (!this.hasUnsaved()) this.on.status('saved'); }
   }
   async external({ changed = [], added = [], removed = [], renamed = [], late = [], folders = null, records = [] }) {
@@ -365,7 +372,6 @@ export class NoteStore {
       this.forget(note); this.on.text(note, null);
     }
     for (const { path, record } of records) { const note = this.byPath(path); if (note && !note.readonly) this.absorbRecord(note, record); }
-    if (added.length) this.keepClaims();
     if (folders) this.folders = folders;
     if (added.length || removed.length || renamed.length || folders) this.on.list();
   }
@@ -382,8 +388,9 @@ export class NoteStore {
       this.requireFree(note);
       if (title !== null && invalidTitle(title)) throw new Error('제목은 비울 수 없고 \\ / : * ? " < > | 문자를 쓸 수 없습니다.');
       await this.saveNote(note);
-      const { path } = await this.bridge.move(note.path, folder ?? note.folder, title?.trim().normalize('NFC') ?? undefined);
-      const star = note.star; this.place(note, path);
+      const result = await this.bridge.move(note.path, folder ?? note.folder, title?.trim().normalize('NFC') ?? undefined);
+      if (result.recordFailed) { this.marksOf(note); this.recordResult(note, result); }
+      const star = note.star; this.place(note, result.path); this.settleJournal();
       if (star) await this.saveStars();
       this.on.list();
     });
@@ -395,14 +402,14 @@ export class NoteStore {
     return this.enqueue(async () => {
       this.requireFree(note);
       await this.saveNote(note);
-      const result = await this.bridge.trash(note.path, this.record(note).hash);
+      const result = await this.bridge.trash(note.path, this.record(note).hash, this.record(note).marks ? toRecord(this.record(note).marks, note.content) : undefined);
       if (result.conflict) { await this.take(result.file); throw new Error('방금 다른 앱에서 바뀐 노트라 옮기지 않았습니다. 내용을 확인해 주세요.'); }
       this.forget(note);
       if (result.item) this.add(result.item, { deleted: true });
       this.on.list();
     });
   }
-  restore(note) { return this.enqueue(async () => { const file = await this.bridge.restore(note.id); this.forget(note); const back = this.add(file); this.on.list(); return back; }); }
+  restore(note) { return this.enqueue(async () => { const file = await this.bridge.restore(note.id); this.forget(note); const back = this.add(file); if (file.recordFailed) { this.marksOf(back); this.recordResult(back, file); this.settleJournal(); } this.on.list(); return back; }); }
   purge(note) { return this.enqueue(async () => { await this.bridge.purge(note.id); this.forget(note); this.on.list(); }); }
 }
 const split = path => { const at = path.lastIndexOf('/'); return [at < 0 ? '' : path.slice(0, at), path.slice(at + 1).replace(/\.md$/i, '').normalize('NFC')]; };

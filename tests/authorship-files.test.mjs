@@ -59,10 +59,24 @@ test('이전 버전을 되돌리면 그때의 출처도 돌아온다', async t =
   assert.ok(await until(() => note('가').content === text)); assert.ok(await until(() => shown(store, note('가')) === 'm:처음 쓴 내 글입니다'));
 });
 
-test('`authorship: human`은 처음 본 글까지만 보증한다', async t => {
-  const root = tempFolder(t), text = '---\nauthorship: human\n---\n내가 쓴 글'; put(root, '가.md', text); let { store, vault, note } = await openStore(t, root); await store.flush(); assert.ok(has(root, '가')); assert.equal(get(root, '가.md'), text);
-  await vault.close(); put(root, '가.md', text + '\n에이전트가 더한 글'); ({ store, vault, note } = await openStore(t, root)); assert.match(shown(store, note('가')), /m:내가 쓴 글\|u:\n에이전트가 더한 글$/);
-  await vault.close(); fs.writeFileSync(path.join(root, '.folio/authorship/가.json'), '{깨짐'); ({ store, note } = await openStore(t, root)); assert.doesNotMatch(shown(store, note('가')), /m:/);
+test('P1: `authorship: human`만으로는 내 글이 되지 않는다. 확정한 뒤에는 기록이 말한다', async t => {
+  const root = tempFolder(t), text = '---\nauthorship: human\n---\n내가 쓴 글'; put(root, '가.md', text); let { store, vault, note } = await openStore(t, root); assert.equal(shown(store, note('가')), 'u:' + text); await store.flush(); assert.ok(!has(root, '가')); assert.equal(get(root, '가.md'), text);
+  store.confirm([note('가')]); await store.flush(); assert.match(shown(store, note('가')), /m:.*내가 쓴 글$/s); assert.equal(get(root, '가.md'), text);
+  put(root, '가.md', text + '\nAI가 더한 글'); assert.ok(await until(() => /\|u:\nAI가 더한 글$/.test(shown(store, note('가')))));
+  // A copy made in the Finder, and the same folder without its records, say nothing about who wrote it.
+  await vault.close(); fs.copyFileSync(path.join(root, '가.md'), path.join(root, '가 사본.md')); ({ store, vault, note } = await openStore(t, root)); assert.doesNotMatch(shown(store, note('가 사본')), /m:/); assert.match(shown(store, note('가')), /m:.*내가 쓴 글\|u:\nAI가 더한 글$/s);
+  await vault.close(); fs.rmSync(path.join(root, '.folio'), { recursive: true }); ({ store, vault, note } = await openStore(t, root)); for (const item of store.notes) assert.doesNotMatch(shown(store, item), /m:/);
+  add(store, note('가'), ' 더', 'm'); await store.flush(); assert.match(get(root, '가.md'), /^---\nauthorship: mixed\n/);
+});
+
+const broken = { '읽기 전용': root => { const dir = path.join(root, '.folio/authorship'); fs.mkdirSync(dir, { recursive: true }); fs.chmodSync(dir, 0o500); return () => fs.chmodSync(dir, 0o700); }, '폴더 자리에 파일': root => { const dir = path.join(root, '.folio/authorship'); fs.rmSync(dir, { recursive: true, force: true }); put(root, '.folio/authorship', 'x'); return () => fs.rmSync(dir); }, '바로가기': (root, other) => { const dir = path.join(root, '.folio/authorship'); fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(path.join(root, '.folio'), { recursive: true }); fs.symlinkSync(other, dir); return () => fs.unlinkSync(dir); } };
+for (const [name, block] of Object.entries(broken)) test('P3: 기록을 쓸 수 없어도 노트는 저장·이동·휴지통·복원되고, 기록은 나중에 저장된다: ' + name, async t => {
+  const root = tempFolder(t); put(root, '가.md', '글'); let list = []; const journal = { read: () => list, write: (_root, entries) => { list = JSON.parse(JSON.stringify(entries)); }, clear: () => { list = []; } };
+  let { store, vault, note, notices } = await openStore(t, root, { journal }); const mend = block(root, tempFolder(t)); let mended = false; t.after(() => { if (!mended) mend(); }); store.recordRetry = 300;
+  add(store, note('가'), ' 내 글', 'm'); await store.flush(); assert.equal(get(root, '가.md'), '글 내 글'); store.confirm([note('가')]); await store.flush(); assert.equal(notices.filter(item => /출처/.test(item)).length, 1); assert.ok(list[0]?.record);
+  await store.move(note('가'), { title: '나' }); await store.trash(note('나')); assert.deepEqual(store.notes.map(item => item.deleted), [true]); await store.restore(store.notes[0]); assert.deepEqual(files(root), ['나.md']); assert.equal(store.notes.length, 1); assert.equal(shown(store, note('나')), 'm:글 내 글');
+  if (name !== '바로가기') { store.stopTimers(); clearTimeout(store.recordTimer); store.schedule = () => {}; await vault.close(); ({ store, vault, note, notices } = await openStore(t, root, { journal })); store.recordRetry = 300; assert.equal(shown(store, note('나')), 'm:글 내 글'); await sleep(600); }
+  mend(); mended = true; assert.ok(await until(() => has(root, '나'), 4000)); assert.deepEqual(recordOf(root, '나').runs.map(run => run[1]), ['me', 'me']); await store.flush(); assert.deepEqual(list, []);
 });
 
 test('폴더 전체 확정은 출처 모름만 바꾸고 되돌릴 수 있으며 .md 파일은 그대로다', async t => {
