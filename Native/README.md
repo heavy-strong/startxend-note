@@ -1,5 +1,7 @@
 # Folio Native
 
+> **개발을 멈춘 앱입니다.** 코드는 참고용으로 남겨 두며 새 기능을 추가하지 않습니다. 현재 앱은 [Folio Desktop](../desktop/README.md)이고, 두 앱은 저장 형식이 다릅니다.
+
 SwiftUI로 구현한 macOS 14+ / iOS 17+ 개인 노트 앱입니다. WebView나 웹 서버 없이 실행됩니다.
 
 ## Mac에서 바로 실행

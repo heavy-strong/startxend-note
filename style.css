@@ -60,3 +60,4 @@ body.dark #note-lock{background:#3b321d;color:#eed49a}
 body:not(.desktop) .desktop-only{display:none}
 /* Blocks of a long note are laid out only when they come near the screen. */
 .markdown>*{content-visibility:auto;contain-intrinsic-size:auto 40px}
+@media(max-width:700px){.writing-area>#note-content{padding:0!important}#note-content .cm-content{padding:18px}#note-lock{padding:10px 18px}}

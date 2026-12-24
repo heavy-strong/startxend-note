@@ -7,6 +7,7 @@ import { isHidden, pathKey, safeName, titleOf, folderOf, uniqueName } from '../s
 const HISTORY_DAYS = 14;
 const MAX_NOTE = 20 * 1024 * 1024;
 const LATE_WRITE_MS = 1500;
+const EMPTY = createHash('sha256').digest('hex');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const hashOf = bytes => createHash('sha256').update(bytes).digest('hex');
 const noLinks = error => ['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'ENOSYS'].includes(error.code);
@@ -62,6 +63,12 @@ export class FolderVault {
     try { const stat = fs.statSync(full); if (!stat.isFile()) return null; return { bytes: stat.size > MAX_NOTE ? null : fs.readFileSync(full), stat }; }
     catch (error) { if (gone(error)) return null; throw error; }
   }
+  /** Obsidian empties a file before writing it. Give it a moment before believing an unexpected empty file. */
+  readSettled(full, expected) {
+    let found = this.readBytes(full);
+    for (let i = 0; i < 4 && found?.stat.size === 0 && expected !== EMPTY; i++) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40); found = this.readBytes(full); }
+    return found;
+  }
   describe(rel, bytes, stat) {
     const decoded = bytes && decodeFile(bytes);
     return {
@@ -115,7 +122,7 @@ export class FolderVault {
    */
   save(rel, text, baseHash) {
     const full = this.file(rel);
-    const current = this.readBytes(full);
+    const current = this.readSettled(full, baseHash);
     if (!current) return { missing: true };
     const before = this.describe(rel, current.bytes, current.stat);
     if (before.hash !== baseHash) return { conflict: true, file: this.remember(rel, before, current.stat) };
@@ -129,7 +136,7 @@ export class FolderVault {
     try {
       fs.copyFileSync(full, temp); // Brings along permissions and Finder tags.
       this.fill(temp, bytes, current.stat.birthtime);
-      const check = this.readBytes(full);
+      const check = this.readSettled(full, before.hash);
       if (!check) return { missing: true };
       if (!check.bytes?.equals(current.bytes)) return { conflict: true, file: this.remember(rel, this.describe(rel, check.bytes, check.stat), check.stat) };
       try { fs.linkSync(full, old); } catch (error) { if (!noLinks(error)) throw error; }
@@ -219,7 +226,7 @@ export class FolderVault {
   }
   /** Move a note to Folio's trash, unless it changed since the caller read it. */
   trash(rel, baseHash) {
-    const current = this.readBytes(this.file(rel));
+    const current = this.readSettled(this.file(rel), baseHash);
     if (!current) return { missing: true };
     const file = this.describe(rel, current.bytes, current.stat);
     if (file.hash !== baseHash) return { conflict: true, file: this.remember(rel, file, current.stat) };

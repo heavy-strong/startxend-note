@@ -1,9 +1,9 @@
-import { autocompletion, closeBrackets, closeBracketsKeymap, closeCompletion, completionKeymap, completionStatus } from '@codemirror/autocomplete';
+import { autocompletion, closeBrackets, closeBracketsKeymap, closeCompletion, completionKeymap } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { HighlightStyle, indentUnit, syntaxHighlighting } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
-import { Annotation, Compartment, EditorSelection, EditorState, Transaction } from '@codemirror/state';
+import { Annotation, Compartment, EditorSelection, EditorState, Prec, Transaction } from '@codemirror/state';
 import { drawSelection, EditorView, keymap, placeholder } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
 import { changesBetween } from './shared/merge.js';
@@ -57,9 +57,10 @@ export function createEditor(parent, { onChange, onOpenLink, suggest }) {
   const extensions = [
     history(), drawSelection(), EditorView.lineWrapping, indentUnit.of('\t'), EditorState.tabSize.of(4), EditorState.allowMultipleSelections.of(true), korean,
     markdown({ base: markdownLanguage, addKeymap: true, extensions: wikiSyntax }), syntaxHighlighting(colors), closeBrackets(), highlightSelectionMatches(), search({ top: true }),
-    autocompletion({ override: [linkSource], icons: false, interactionDelay: 0 }), placeholder('여기에 쓰세요. [[ 를 입력하면 노트를 연결합니다.'),
-    // A suggestion that is still being looked up must not swallow the Escape that closes the note.
-    keymap.of([{ key: 'Escape', run: view => { if (completionStatus(view.state) === 'pending') closeCompletion(view); return false; } }, ...completionKeymap, ...closeBracketsKeymap, ...searchKeymap.filter(item => item.key !== 'Mod-Alt-g'), ...historyKeymap, ...defaultKeymap.filter(item => item.key !== 'Mod-Enter' && item.key !== 'Mod-i'), indentWithTab]),
+    autocompletion({ override: [linkSource], defaultKeymap: false, icons: false, interactionDelay: 0 }), placeholder('여기에 쓰세요. [[ 를 입력하면 노트를 연결합니다.'),
+    // Suggestions that are not on the screen must not swallow the Escape that closes the note.
+    Prec.highest(keymap.of([{ key: 'Escape', run: view => { if (!view.dom.querySelector('.cm-tooltip-autocomplete')) closeCompletion(view); return false; } }, ...completionKeymap])),
+    keymap.of([...closeBracketsKeymap, ...searchKeymap.filter(item => item.key !== 'Mod-Alt-g'), ...historyKeymap, ...defaultKeymap.filter(item => item.key !== 'Mod-Enter' && item.key !== 'Mod-i'), indentWithTab]),
     EditorView.contentAttributes.of({ 'aria-label': '마크다운 내용', spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off' }),
     EditorView.updateListener.of(update => { if (update.docChanged && !update.transactions.every(tr => tr.annotation(origin)?.kind === 'external')) onChange(update.state.doc.toString(), update.transactions); }),
     EditorView.domEventHandlers({ mousedown(event, view) {

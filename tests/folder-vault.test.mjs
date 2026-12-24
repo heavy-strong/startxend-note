@@ -92,3 +92,11 @@ test('a forced quit in the middle of saving leaves a complete note', { timeout: 
     for (let round = 0; round < 5; round++) { const child = spawn(process.execPath, [script, dir]); await new Promise(resolve => child.stdout.once('data', resolve)); await sleep(20 + Math.random() * 120); child.kill('SIGKILL'); await new Promise(resolve => child.once('exit', resolve));
       const match = get(dir, '가.md').match(/^시작 (\d+)\n(가나다라){20000}\n끝 (\d+)$/); assert.ok(match && match[1] === match[3]); assert.deepEqual(files(dir), ['가.md']); } }));
 });
+test('saving while another app has emptied the file to rewrite it keeps both texts and makes no copy', async t => {
+  const root = tempFolder(t); put(root, '가.md', '하나\n둘\n셋'); const { store, note } = await openStore(t, root);
+  const writer = spawn(process.execPath, ['-e', "const fs=require('fs'),f=process.argv[1];fs.truncateSync(f);process.stdout.write('.');setTimeout(()=>fs.writeFileSync(f,'하나\\n둘\\n셋 밖'),70)", path.join(root, '가.md')], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const ended = new Promise(done => writer.on('close', done));
+  await new Promise(done => writer.stdout.once('data', done));
+  store.edit(note('가'), '하나 안\n둘\n셋'); await store.flush(); await ended;
+  assert.ok(await until(() => get(root, '가.md') === '하나 안\n둘\n셋 밖')); assert.deepEqual(files(root), ['가.md']);
+});
