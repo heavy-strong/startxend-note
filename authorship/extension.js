@@ -38,6 +38,7 @@ function cautious(a, b) {
   for (const [length, mark] of a) { each(b, at, at + length, (from, to, other) => parts.push([to - from, mark === other || kindOf(mark) === 'a' ? mark : kindOf(other) === 'a' ? other : UNKNOWN])); at += length; }
   return join(parts);
 }
+const isPair = (text, at) => /^[\ud800-\udbff][\udc00-\udfff]$/.test(text.slice(at, at + 2));
 function restored(text, effects) {
   if (!text) return [];
   const all = effects.flat(), joined = parts => ({ text: parts.map(part => part.text).join(''), runs: join(parts.flatMap(part => part.runs)) });
@@ -49,7 +50,8 @@ function restored(text, effects) {
   while (at < text.length) {
     let best = 0;
     for (const { text: source } of sources) { let length = best + 1; while (at + length <= text.length && source.includes(text.slice(at, at + length))) best = length++; }
-    if (!best) { result.push([1, UNKNOWN]); at++; continue; }
+    if (best && isPair(text, at + best - 1)) best--; // Many characters outside the BMP share their first half.
+    if (!best) { const size = isPair(text, at) ? 2 : 1; result.push([size, UNKNOWN]); at += size; continue; }
     const part = text.slice(at, at + best), found = [];
     for (const source of sources) for (let i = source.text.indexOf(part); i >= 0 && found.length < 50; i = source.text.indexOf(part, i + 1)) found.push(slice(source.runs, i, i + best));
     result.push(...found.reduce(cautious)); at += best;

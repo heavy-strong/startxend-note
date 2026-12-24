@@ -23,7 +23,7 @@ function session(seed) {
   const spot = () => { let at = pick(size() + 1); const near = view.state.sliceDoc(at - 1, at + 1); return /^[\ud800-\udbff][\udc00-\udfff]$/.test(near) ? at - 1 : at; };
   const range = () => { const from = spot(), to = Math.min(size(), from + pick(12)), end = /[\ud800-\udbff]/.test(view.state.sliceDoc(to - 1, to)) ? to - 1 : to; return end < from ? { from, to: from } : { from, to: end }; };
   const insert = (from, to, value, more) => view.dispatch({ changes: { from, to, insert: value }, selection: { anchor: from + value.length }, ...more });
-  let clip = null; const undoStack = [];
+  let clip = null, pastes = 0;
   const letters = { me: 'm', ai: 'a', quote: 'q', unknown: 'u' };
   const external = next => { const before = view.state.doc.toString(), value = follow(view.state.field(marks), before, next); view.dispatch({ changes: edits(before, next), effects: setMarks.of(value), annotations: [origin.of({ kind: 'external' }), Transaction.addToHistory.of(false)] }); };
   const operations = {
@@ -32,7 +32,7 @@ function session(seed) {
     // An input method that takes the whole word before the caret into the composition.
     recompose() { const { from, to } = range(), old = view.state.sliceDoc(from, to); insert(from, to, old + fresh('m', 1), { userEvent: 'input.type.compose' }); },
     paste() {
-      const { from, to } = range(), kind = one(['a', 'a', 'q', 'u', 'm']), id = 'p' + bmp; insert(from, to, text(kind, 1 + pick(4)), { userEvent: 'input.paste', annotations: evidence.of({ mark: 'u:' + id, id, origins: { [id]: { kind: 'unknown', how: 'paste' } } }) });
+      const { from, to } = range(), kind = one(['a', 'a', 'q', 'u', 'm']), id = 'p' + ++pastes; insert(from, to, text(kind, 1 + pick(4)), { userEvent: 'input.paste', annotations: evidence.of({ mark: 'u:' + id, id, origins: { [id]: { kind: 'unknown', how: 'paste' } } }) });
       if (kind !== 'u') answerPaste(view, id, { a: 'ai', q: 'quote', m: 'me' }[kind], { kind: { a: 'ai', q: 'quote', m: 'me' }[kind] });
     },
     copy() { const { from, to } = range(); view.dispatch({ selection: { anchor: from, head: to } }); clip = copied(view.state); },
