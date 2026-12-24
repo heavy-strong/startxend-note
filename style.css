@@ -87,7 +87,7 @@ body.dark{--ai-ink:#c4b0ff;--quote-line:#7d8a83;--unknown-line:#6d7b73}
 [data-show=m] .markdown [data-kinds]:not([data-kinds*=m]),[data-show=a] .markdown [data-kinds]:not([data-kinds*=a]){display:none}
 [data-show=off] #note-content .cm-line,[data-show=off] .markdown :is(.line-from-ai,.line-from-quote,.line-from-unknown){border-left-color:transparent!important}
 [data-show=off] :is(.from-ai,.from-quote,.from-unknown,.ai-edited){background:none;text-decoration:none;border:0}
-[data-show=off] [data-from]::after{content:none}
+[data-show=off] [data-from]::after,[data-show=m] .markdown [data-from]::after{content:none}
 #origin-bar,#paste-ask{display:flex;align-items:center;gap:12px;padding:8px 30px;font-size:11px;border-top:1px solid var(--line)}
 #origin-bar label,#origin-bar button{white-space:nowrap}
 #origin-bar button,#paste-ask button,#confirm-folder{background:var(--soft);font-size:11px;padding:6px 10px}

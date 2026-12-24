@@ -31,7 +31,7 @@ export function readingMarks(state) {
   const line = (token, parts, from, to) => {
     const shown = visible(parts), kinds = kindsOf(parts); if (!kinds) return;
     const main = ['a', 'q', 'u', 'm'].find(kind => kinds.includes(kind));
-    if (main !== MINE) token.attrJoin('class', `line-from-${NAMES[main]}`);
+    if (main !== MINE) token.attrJoin('class', `line-from-${NAMES[main]}${kinds.length > 1 ? ' line-mixed' : ''}`);
     const told = shown.map(([, , mark]) => mark).filter(mark => 'aq'.includes(kindOf(mark))), first = told.find(mark => mark !== before);
     const edited = kinds.includes('a') && editedSentences(source.slice(from, to), 0, { runs: parts.map(([a, b, mark]) => [b - a, mark]), origins }).length;
     const label = [first ? describe(first, origins) : '', edited ? 'AI 글을 고침' : ''].filter(Boolean).join(' · ');
