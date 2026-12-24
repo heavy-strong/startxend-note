@@ -105,7 +105,8 @@ const depth = line => (line.match(/^\s*((?:>\s?)*)/)[1].match(/>/g) ?? []).lengt
 const DAY = /\d{4}-\d{2}-\d{2}/;
 /**
  * Marks written into the text itself: `authorship: ai|human`, `[!ai]` callouts and lines ending in
- * `*(AI · date)*`. Everything else is 출처 모름. `property: false` ignores the property.
+ * `*(AI · date)*`. Everything else is 출처 모름. `property: false` ignores the property,
+ * `property: 'ai'` believes it only when it says AI.
  */
 export function declared(text, { property = true } = {}) {
   const origins = {}; let runs = fill(text.length, UNKNOWN);
@@ -116,7 +117,7 @@ export function declared(text, { property = true } = {}) {
   const time = String(prop('ai_updated') ?? '').match(DAY)?.[0] ?? '';
   if (front.length < text.length) {
     if (value === 'ai') runs = paint(runs, [{ from: front.length, to: text.length, mark: 'a:' + add({ kind: 'ai', how: 'property', tool: [].concat(prop('ai_agents') ?? []).join(', '), time, text: text.slice(front.length) }) }]);
-    if (value === 'human') runs = paint(runs, [{ from: front.length, to: text.length, mark: 'm:' + add({ kind: 'me', how: 'property' }) }]);
+    if (value === 'human' && property !== 'ai') runs = paint(runs, [{ from: front.length, to: text.length, mark: 'm:' + add({ kind: 'me', how: 'property' }) }]);
     if (value === 'ai') return { runs, origins };
   }
   const lines = text.split('\n'), masked = (' '.repeat(front.length) + maskCode(text.slice(front.length))).split('\n');
@@ -259,4 +260,10 @@ export function propertyChange(text, runs) {
   if (front.props.some(([key]) => key === 'authorship')) return null; // Written in a way we do not rewrite.
   const close = head.lastIndexOf('---');
   return { from: close, to: close, insert: `authorship: ${value}\n` };
+}
+/** Every mark of `extra` that says more than 출처 모름, laid over what is still unknown. */
+export function overlay(marks, extra) {
+  const pieces = [];
+  each(extra.runs, 0, lengthOf(extra.runs), (from, to, mark) => { if (kindOf(mark) !== UNKNOWN) each(marks.runs, from, to, (a, b, old) => { if (kindOf(old) === UNKNOWN) pieces.push({ from: a, to: b, mark }); }); });
+  return pieces.length ? { runs: paint(marks.runs, pieces), origins: { ...extra.origins, ...marks.origins } } : marks;
 }

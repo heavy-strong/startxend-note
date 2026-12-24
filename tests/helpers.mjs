@@ -13,7 +13,7 @@ export async function openStore(t, root, { journal } = {}) {
   const errors = [], notices = [], texts = [];
   const vault = new FolderVault(root, { onChange: change => send(change), onError: error => errors.push(error) });
   const bridge = { onChange: fn => { send = fn; } };
-  for (const name of ['open', 'save', 'create', 'move', 'mkdir', 'trash', 'restore', 'purge', 'setStarred']) bridge[name] = async (...args) => structuredClone(await vault[name](...args));
+  for (const name of ['open', 'save', 'saveRecord', 'create', 'move', 'mkdir', 'trash', 'restore', 'purge', 'setStarred']) bridge[name] = async (...args) => structuredClone(await vault[name](...args));
   const store = new NoteStore(bridge, { notice: text => notices.push(text), text: (note, text) => texts.push([note.path, text]) }, { journal });
   const recovered = await store.load();
   t.after(() => vault.close());
