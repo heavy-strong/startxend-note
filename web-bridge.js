@@ -1,0 +1,45 @@
+// The browser build has no folder, so files live in localStorage behind the same interface as the desktop app.
+import { validateVault } from './core.js';
+import { planConversion } from './shared/convert.js';
+import { folderOf, pathKey, safeName, titleOf, uniqueName } from './shared/names.js';
+
+const KEY = 'folio-files-v1', LEGACY = 'folio-vault-v1';
+const empty = () => ({ files: {}, folders: [], trash: {}, starred: [] });
+export function webBridge(storage = localStorage, target = window, welcome = null) {
+  let seen = empty();
+  const load = () => { const raw = storage.getItem(KEY); return raw ? { ...empty(), ...JSON.parse(raw) } : empty(); };
+  const store = state => { storage.setItem(KEY, JSON.stringify(state)); seen = state; };
+  const update = work => { const state = load(), result = work(state); store(state); return result; };
+  // The text itself identifies a version; localStorage is small enough for that.
+  const view = (path, file) => ({ path, title: titleOf(path), folder: folderOf(path), text: file.text, hash: 'h' + file.text, created: file.created, updated: file.updated, readonly: '' });
+  const free = (state, folder, title) => { const used = new Set(Object.keys(state.files).map(pathKey)), at = name => (folder ? folder + '/' : '') + name + '.md'; return at(uniqueName(safeName(title), name => used.has(pathKey(at(name))))); };
+  const convert = vault => { const plan = planConversion(validateVault(vault)), state = empty(); for (const file of plan.files) { state.files[file.path] = file; if (file.star) state.starred.push(file.path); } plan.trash.forEach(file => { state.trash[crypto.randomUUID()] = { ...file, deletedAt: file.updated }; }); state.folders = plan.folders; return state; };
+  return {
+    web: true,
+    async info() { return { vault: 'browser', recent: [], legacy: 0 }; },
+    async open() {
+      // The earlier format is converted once; its key stays as a backup.
+      if (storage.getItem(KEY) === null) { const legacy = storage.getItem(LEGACY); if (legacy) store(convert(JSON.parse(legacy))); else if (welcome) store(convert(welcome())); }
+      const state = seen = load();
+      return { root: 'browser', name: '브라우저 보관함', notes: Object.entries(state.files).map(([path, file]) => view(path, file)), folders: state.folders, starred: state.starred, trash: Object.entries(state.trash).map(([id, file]) => ({ ...view(file.path, file), id, deletedAt: file.deletedAt })) };
+    },
+    async save(path, text, baseHash) { const state = load(), file = state.files[path]; if (!file) return { missing: true }; if ('h' + file.text !== baseHash) return { conflict: true, file: view(path, file) }; file.text = text; file.updated = Date.now(); store(state); return { hash: 'h' + text, updated: file.updated }; },
+    async create(folder, title, text, dates = {}) { return update(state => { const path = free(state, folder, title), now = Date.now(); state.files[path] = { text, created: dates.created ?? now, updated: dates.updated ?? now }; return view(path, state.files[path]); }); },
+    async move(path, folder, title) { return update(state => { const next = (folder ? folder + '/' : '') + (title ?? titleOf(path)) + '.md'; if (next === path) return { path }; if (Object.keys(state.files).some(other => other !== path && pathKey(other) === pathKey(next))) throw new Error('같은 이름의 노트가 이미 있습니다.'); state.files[next] = state.files[path]; delete state.files[path]; return { path: next }; }); },
+    async mkdir(folder) { update(state => { if (!state.folders.includes(folder)) state.folders.push(folder); }); },
+    async trash(path, baseHash) { const state = load(), file = state.files[path]; if (!file) return { missing: true }; if ('h' + file.text !== baseHash) return { conflict: true, file: view(path, file) }; const id = crypto.randomUUID(); state.trash[id] = { ...file, path, deletedAt: Date.now() }; delete state.files[path]; store(state); return { item: { ...view(path, file), id, deletedAt: state.trash[id].deletedAt } }; },
+    async restore(id) { return update(state => { const file = state.trash[id], path = free(state, folderOf(file.path), titleOf(file.path)); state.files[path] = file; delete state.trash[id]; return view(path, file); }); },
+    async purge(id) { update(state => { delete state.trash[id]; }); },
+    async setStarred(paths) { update(state => { state.starred = paths; }); },
+    async refresh() {},
+    onChange(callback) {
+      target.addEventListener('storage', event => {
+        if (event.key !== KEY) return;
+        const before = seen, after = seen = load(), change = { changed: [], added: [], removed: [], renamed: [], folders: after.folders };
+        for (const [path, file] of Object.entries(after.files)) { if (!before.files[path]) change.added.push(view(path, file)); else if (before.files[path].text !== file.text) change.changed.push(view(path, file)); }
+        change.removed = Object.keys(before.files).filter(path => !after.files[path]);
+        callback(change);
+      });
+    },
+  };
+}

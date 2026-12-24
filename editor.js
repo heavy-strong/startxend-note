@@ -1,0 +1,114 @@
+import { autocompletion, closeBrackets, closeBracketsKeymap, closeCompletion, completionKeymap, completionStatus } from '@codemirror/autocomplete';
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { HighlightStyle, indentUnit, syntaxHighlighting } from '@codemirror/language';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
+import { Annotation, Compartment, EditorSelection, EditorState, Transaction } from '@codemirror/state';
+import { drawSelection, EditorView, keymap, placeholder } from '@codemirror/view';
+import { tags } from '@lezer/highlight';
+import { changesBetween } from './shared/merge.js';
+
+/**
+ * Where text came from when no key was pressed for it: `{ kind, ...details }`.
+ * Kinds: external, template, format, link, task, rename. Authorship will be recorded from this.
+ */
+export const origin = Annotation.define();
+
+/** The only way the app itself changes text. Typing and pasting go through CodeMirror directly. */
+export function applyEdit(view, changes, source, { selection, undo = true } = {}) {
+  view.dispatch({ changes, selection, annotations: [origin.of(source), Transaction.addToHistory.of(undo)], scrollIntoView: Boolean(selection) });
+}
+
+const LINK = /!?\[\[([^\[\]|\n]+)(?:\|[^\[\]\n]*)?\]\]/g;
+// Reading a link as one piece also keeps very long paragraphs fast: the parser otherwise
+// compares every closing bracket with all earlier opening ones.
+export const wikiSyntax = {
+  defineNodes: [{ name: 'WikiLink', style: tags.link }],
+  parseInline: [{ name: 'WikiLink', before: 'Link', parse(cx, next, pos) {
+    if (next !== 91 || cx.char(pos + 1) !== 91) return -1;
+    const match = /^\[\[[^\[\]\n]+\]\]/.exec(cx.slice(pos, Math.min(cx.end, pos + 500)));
+    return match ? cx.addElement(cx.elt('WikiLink', pos, pos + match[0].length)) : -1;
+  } }],
+};
+const colors = HighlightStyle.define([
+  { tag: tags.heading1, fontWeight: '700', fontSize: '1.35em' }, { tag: tags.heading2, fontWeight: '700', fontSize: '1.2em' }, { tag: tags.heading, fontWeight: '700' },
+  { tag: tags.strong, fontWeight: '700' }, { tag: tags.emphasis, fontStyle: 'italic' }, { tag: tags.strikethrough, textDecoration: 'line-through' },
+  { tag: tags.monospace, color: 'var(--accent)' }, { tag: tags.quote, color: 'var(--muted)' }, { tag: [tags.processingInstruction, tags.contentSeparator, tags.url], color: 'var(--muted)' }, { tag: tags.link, color: 'var(--accent)' },
+]);
+const korean = EditorState.phrases.of({ Find: '찾기', Replace: '바꿀 내용', next: '다음', previous: '이전', all: '모두 선택', 'match case': '대소문자', regexp: '정규식', 'by word': '단어 단위', replace: '바꾸기', 'replace all': '모두 바꾸기', close: '닫기', 'current match': '현재 결과', 'on line': '줄', 'replaced match on line $': '$번째 줄을 바꿨습니다', 'replaced $ matches': '$개를 바꿨습니다' });
+
+/** `suggest(query)` returns titles for `[[`; `onChange(text, transactions)` runs for every change except external ones. */
+export function createEditor(parent, { onChange, onOpenLink, suggest }) {
+  const editable = new Compartment();
+  const linkSource = context => {
+    const typed = context.matchBefore(/\[\[[^\[\]|#\n]*$/);
+    if (!typed) return null;
+    const from = typed.from + 2;
+    return {
+      from, filter: false,
+      options: suggest(typed.text.slice(2)).map(label => ({
+        label, apply(view, completion, start, end) {
+          const closed = view.state.sliceDoc(end, end + 2) === ']]';
+          applyEdit(view, { from: start, to: end, insert: label + (closed ? '' : ']]') }, { kind: 'link' }, { selection: { anchor: start + label.length + 2 } });
+        },
+      })),
+    };
+  };
+  const extensions = [
+    history(), drawSelection(), EditorView.lineWrapping, indentUnit.of('\t'), EditorState.tabSize.of(4), EditorState.allowMultipleSelections.of(true), korean,
+    markdown({ base: markdownLanguage, addKeymap: true, extensions: wikiSyntax }), syntaxHighlighting(colors), closeBrackets(), highlightSelectionMatches(), search({ top: true }),
+    autocompletion({ override: [linkSource], icons: false, interactionDelay: 0 }), placeholder('여기에 쓰세요. [[ 를 입력하면 노트를 연결합니다.'),
+    // A suggestion that is still being looked up must not swallow the Escape that closes the note.
+    keymap.of([{ key: 'Escape', run: view => { if (completionStatus(view.state) === 'pending') closeCompletion(view); return false; } }, ...completionKeymap, ...closeBracketsKeymap, ...searchKeymap.filter(item => item.key !== 'Mod-Alt-g'), ...historyKeymap, ...defaultKeymap.filter(item => item.key !== 'Mod-Enter' && item.key !== 'Mod-i'), indentWithTab]),
+    EditorView.contentAttributes.of({ 'aria-label': '마크다운 내용', spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off' }),
+    EditorView.updateListener.of(update => { if (update.docChanged && !update.transactions.every(tr => tr.annotation(origin)?.kind === 'external')) onChange(update.state.doc.toString(), update.transactions); }),
+    EditorView.domEventHandlers({ mousedown(event, view) {
+      if (!(event.metaKey || event.ctrlKey)) return false;
+      const at = view.posAtCoords({ x: event.clientX, y: event.clientY });
+      if (at === null) return false;
+      const line = view.state.doc.lineAt(at), hit = [...line.text.matchAll(LINK)].find(match => at >= line.from + match.index && at <= line.from + match.index + match[0].length);
+      if (!hit) return false;
+      event.preventDefault(); onOpenLink(hit[1].trim()); return true;
+    } }),
+    editable.of([]),
+  ];
+  const view = new EditorView({ parent, state: EditorState.create({ extensions }) });
+  const locked = [EditorState.readOnly.of(true), EditorView.editable.of(false)];
+  let readOnly = false;
+  const api = {
+    view,
+    get text() { return view.state.doc.toString(); },
+    get selection() { const { from, to } = view.state.selection.main; return { from, to }; },
+    get readOnly() { return readOnly; },
+    /** Show another note with its own undo history. */
+    show(text, { from = 0, to = from } = {}) {
+      const size = text.length;
+      view.setState(EditorState.create({ doc: text, extensions, selection: { anchor: Math.min(from, size), head: Math.min(to, size) } }));
+      readOnly = false; view.scrollDOM.scrollTop = 0;
+    },
+    setReadOnly(value) { if (value !== readOnly) { readOnly = value; view.dispatch({ effects: editable.reconfigure(value ? locked : []) }); } },
+    /** Bring in text from another program. The caret, selection and own undo steps stay where they are. */
+    external(text) { const changes = changesBetween(api.text, text); if (changes.length) applyEdit(view, changes, { kind: 'external' }, { undo: false }); },
+    /** Change the whole text in small steps, for example after a rename. */
+    rewrite(text, kind) { const changes = changesBetween(api.text, text); if (changes.length) applyEdit(view, changes, { kind }); },
+    replace(from, to, insert, kind, selection) { if (readOnly) return; view.focus(); applyEdit(view, { from, to, insert }, { kind }, { selection: selection && EditorSelection.range(...selection) }); },
+    showLine(number) { const line = view.state.doc.line(Math.min(number + 1, view.state.doc.lines)); view.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: 'start', yMargin: 20 }) }); view.focus(); },
+  };
+  return api;
+}
+
+const ITEM = /^(\s*(?:> ?)*)([-*+]|\d+[.)])(\s+)(\[[ xX]\]\s+)?/;
+/** Make a line a task, or switch it between open and done. */
+export const toggledTask = line => /^(\s*(?:> ?)*(?:[-*+]|\d+[.)])\s+)\[[ xX]\]/.test(line)
+  ? line.replace(/\[([ xX])\]/, (_all, mark) => mark === ' ' ? '[x]' : '[ ]')
+  : ITEM.test(line) ? line.replace(ITEM, '$1$2$3[ ] ') : line.replace(/^(\s*)/, '$1- [ ] ');
+/** Toolbar and shortcut formatting. */
+export function format(editor, kind) {
+  const { from, to } = editor.selection, { doc } = editor.view.state, selected = doc.sliceString(from, to), line = doc.lineAt(from);
+  if (kind === 'task') { const next = toggledTask(line.text), delta = next.length - line.length; return editor.replace(line.from, line.to, next, 'format', [Math.max(line.from, from + delta), Math.max(line.from, from + delta)]); }
+  if (kind === 'heading' || kind === 'quote') { const mark = kind === 'heading' ? '## ' : '> '; return editor.replace(line.from, line.from, mark, 'format', [from + mark.length, to + mark.length]); }
+  const block = selected.includes('\n') || !selected;
+  const [open, close] = { bold: ['**', '**'], italic: ['*', '*'], link: ['[[', ']]'], code: block ? ['```\n', '\n```'] : ['`', '`'] }[kind];
+  if (selected && doc.sliceString(from - open.length, from) === open && doc.sliceString(to, to + close.length) === close && kind !== 'italic') return editor.replace(from - open.length, to + close.length, selected, 'format', [from - open.length, to - open.length]);
+  editor.replace(from, to, open + selected + close, 'format', [from + open.length, to + open.length]);
+}
