@@ -50,15 +50,23 @@ export class Notes {
     let file = null; try { file = this.files.read(rel); } catch (error) { this.on.error(error); }
     const text = file && !file.readonly ? file.text : '';
     this.files.records.delete(rel); let stored = null; this.files.recordWork(() => { stored = this.files.newRecord(rel); });
-    const recorded = stored && fromRecord(stored), kept = this.unsaved?.[rel], first = !stored && claimsHuman(text) && this.first.has(textHash(text));
+    const recorded = stored && fromRecord(stored), first = !stored && claimsHuman(text) && this.first.has(textHash(text));
     let marks = recorded ? follow(recorded, stored.text, text) : declared(text, { first });
     if (recorded && marks !== recorded) marks = overlay(marks, declared(text, { property: false }));
     const note = { path: rel, text, marks, saved: marks, stored: Boolean(stored), disk: text, bases: [text], dirty: false, typedAt: 0, usedAt: this.now(), recent: [], stash: null, ahead: null, watcher: null, timer: null };
-    const waiting = kept && fromRecord(kept); // A record that could not be written before Obsidian was closed.
-    if (waiting) { note.marks = adopt(marks, text, waiting, kept.text); note.saved = null; }
+    const waiting = this.waitingFor(rel, text); if (waiting) { note.marks = adopt(marks, text, waiting, text); note.saved = null; }
     this.notes.set(rel, note); if (note.saved === null) this.saveSoon(note);
     if (this.notes.size > 200) this.forgetOld();
     return note;
+  }
+  /** A record that could not be written before Obsidian was closed. The note may have another name now. */
+  waitingFor(rel, text) {
+    const names = Object.keys(this.unsaved ?? {}); if (!names.length || !text) return null;
+    const hash = textHash(text), still = name => { const file = this.quiet(() => this.files.readBytes(path.join(this.files.root, name))); return Boolean(file?.bytes) && textHash(this.files.describe(name, file.bytes, file.stat).text) === hash; };
+    const name = this.unsaved[rel]?.hash === hash ? rel : names.find(name => this.unsaved[name].hash === hash && !still(name)); // A copy says nothing about who wrote it.
+    if (!name) return null; const { record } = this.unsaved[name];
+    if (name !== rel) { this.unsaved[rel] = this.unsaved[name]; delete this.unsaved[name]; }
+    return fromRecord(record, text);
   }
   forgetOld() { for (const note of [...this.notes.values()].sort((a, b) => a.usedAt - b.usedAt)) { if (this.notes.size <= 100) return; if (!note.shown && !note.dirty && !this.recordDue(note)) this.drop(note); } }
   drop(note) { clearTimeout(note.timer); this.unwatch(note); if (this.notes.get(note.path) === note) this.notes.delete(note.path); }
@@ -111,13 +119,14 @@ export class Notes {
       if (result.missing) return;
       if (result.recordFailed !== undefined) { this.failed(note, record); return; }
       note.saved = marks; note.stored = true;
-      if (this.unsaved?.[note.path]) { delete this.unsaved[note.path]; this.storage?.save(this.unsaved); this.told = Object.keys(this.unsaved).length > 0; }
+      if (this.unsaved?.[note.path]) { delete this.unsaved[note.path]; this.quiet(() => this.storage?.save(this.unsaved)); this.told = Object.keys(this.unsaved).length > 0; }
     }
   }
   /** The note is not affected. The record waits in Obsidian's own storage, also across a restart. */
   failed(note, record) {
-    this.unsaved = { ...this.unsaved, [note.path]: record }; this.quiet(() => this.storage?.save(this.unsaved));
-    if (!this.told) { this.told = true; this.on.notice('출처 기록을 저장하지 못했습니다. 노트 내용은 저장되며, 기록은 임시로 보관하고 저장될 때까지 다시 시도합니다.'); }
+    this.unsaved = { ...this.unsaved, [note.path]: { hash: textHash(record.text), record: { ...record, text: undefined } } };
+    let kept = true; try { this.storage?.save(this.unsaved); } catch { kept = false; }
+    if (!this.told) { this.told = true; this.on.notice(`출처 기록을 저장하지 못했습니다. 노트 내용은 저장되며, ${kept ? '기록은 임시로 보관하고 저장될 때까지 다시 시도합니다.' : '저장될 때까지 다시 시도합니다. 임시로 보관하지 못했으므로 그전에 Obsidian을 닫으면 그 부분은 출처 모름이 됩니다.'}`); }
     note.timer = this.after(this.recordRetry, () => { note.timer = null; this.saveRecord(note); });
   }
   absorb(note, stored) {
