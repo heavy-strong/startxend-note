@@ -72,8 +72,8 @@ export class FolderVault {
     let dir = this.own;
     for (const part of ['', ...parts]) {
       dir = path.join(dir, part);
-      if (!this.ownStat(dir)) fs.mkdirSync(dir, { mode: 0o700 });
-      else if (!fs.lstatSync(dir).isDirectory()) throw new Error('.folio 안에 폴더가 아닌 항목이 있습니다.');
+      if (!this.ownStat(dir)) try { fs.mkdirSync(dir, { mode: 0o700 }); } catch (error) { if (error.code !== 'EEXIST') throw error; } // Another program was faster.
+      if (!fs.lstatSync(dir).isDirectory()) throw new Error('.folio 안에 폴더가 아닌 항목이 있습니다.');
     }
     return dir;
   }
@@ -175,11 +175,25 @@ export class FolderVault {
       this.records.set(note.path, found.hash); note.record = found.value; delete note.record.text;
     }
   }
+  /** The name of a record whose note is gone and held exactly this text: the note was renamed while no app was open. */
+  orphanRecord(text) {
+    const top = path.join(this.own, 'authorship'), hash = textHash(text); if (!text || !this.ownStat(top)) return null;
+    for (const name of fs.readdirSync(top, { recursive: true })) {
+      if (!name.endsWith('.json') || (!/~[0-9a-f]{16}\.json$/.test(name) && fs.existsSync(path.join(this.root, name.slice(0, -5) + '.md')))) continue;
+      const found = this.readJson(path.join(top, name)); if (found?.value.hash === hash && found.value.text === text) return name;
+    }
+    return null;
+  }
+  adoptRecord(name, rel) { const from = this.inside(path.join('.folio/authorship', name)), to = this.recordFile(rel); fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 }); fs.renameSync(from, to); }
   /** The record kept with an earlier version, for a file that somebody put back from the history. */
   historyRecord(rel, text) {
     let days; try { days = fs.readdirSync(path.join(this.own, 'history')); } catch { return null; }
     const hash = textHash(text);
-    for (const day of days.filter(name => /^\d{4}-\d{2}-\d{2}$/.test(name)).sort().reverse()) { const found = this.readJson(this.recordFile(rel, path.join('history', day))); if (found?.value.hash === hash) return found.value; }
+    for (const day of days.filter(name => /^\d{4}-\d{2}-\d{2}$/.test(name)).sort().reverse()) {
+      const file = this.recordFile(rel, path.join('history', day)), start = path.basename(rel).replace(/\.md$/i, '') + ' (';
+      let more = []; try { more = fs.readdirSync(path.dirname(file)).filter(name => name.startsWith(start) && name.endsWith('.json')).map(name => path.join(path.dirname(file), name)); } catch { /* no version of that day */ }
+      for (const name of [file, ...more]) { const found = this.readJson(name); if (found?.value.hash === hash) return found.value; }
+    }
     return null;
   }
 
@@ -330,19 +344,20 @@ export class FolderVault {
     };
     this.late.set(old, { finish, timer: setTimeout(finish, LATE_WRITE_MS) });
   }
-  /** Add a note without ever replacing an existing file. */
-  create(folder, title, text, { created, updated, record, format = '' } = {}) {
+  /** Add a note without ever replacing an existing file. With `exact`, a taken name is an error (`EEXIST`). */
+  create(folder, title, text, { created, updated, record, format = '', exact = false } = {}) {
     if (folder) this.mkdir(folder);
     const taken = this.namesIn(folder);
     for (;;) {
       const name = uniqueName(safeName(title), item => taken.has(pathKey(item + '.md')));
+      if (exact && name !== title) throw Object.assign(new Error('같은 이름의 노트가 이미 있습니다.'), { code: 'EEXIST' });
       const rel = (folder ? folder + '/' : '') + name + '.md';
       const full = this.file(rel), temp = path.join(this.ownFolder('tmp'), randomUUID());
       try {
         fs.writeFileSync(temp, '', { flag: 'wx', mode: 0o644 });
         this.fill(temp, Buffer.from(encodeText(format, text), 'utf8'), created && new Date(created), updated ? new Date(updated) : undefined);
         moveNew(temp, full); // Fails if the name was taken meanwhile.
-      } catch (error) { if (error.code !== 'EEXIST') throw error; taken.add(pathKey(name + '.md')); continue; }
+      } catch (error) { if (error.code !== 'EEXIST' || exact) throw error; taken.add(pathKey(name + '.md')); continue; }
       finally { fs.rmSync(temp, { force: true }); }
       const kept = record && this.recordWork(() => this.writeRecord(rel, record));
       return { ...this.read(rel), ...kept };
@@ -390,6 +405,15 @@ export class FolderVault {
       for (const day of days.slice(0, -HISTORY_DAYS)) fs.rmSync(path.join(this.own, 'history', day), { recursive: true, force: true });
       this.versions = null;
     } catch (error) { this.onError(error); } // Saving the note matters more.
+  }
+  /** One more version of today, for a change that takes text out. Unlike `keepHistory` it must succeed. */
+  keepVersion(rel, baseHash, label) {
+    const current = this.readBytes(this.file(rel)); if (!current?.bytes || hashOf(current.bytes) !== baseHash) return;
+    const stem = [...path.basename(rel).replace(/\.md$/i, '')]; while (Buffer.byteLength(stem.join('')) > 180) stem.pop();
+    const dir = this.ownFolder('history', localDay(), ...folderOf(rel).split('/').filter(Boolean)), file = path.join(dir, `${stem.join('')} (${label} ${randomUUID().slice(0, 4)}).md`);
+    fs.writeFileSync(file, current.bytes, { flag: 'wx', mode: 0o600 }); this.versions?.push({ file, size: current.bytes.length });
+    this.recordWork(() => { const record = this.recordFile(rel); if (fs.existsSync(record)) fs.copyFileSync(record, file.replace(/\.md$/, '.json')); });
+    return path.relative(this.root, file);
   }
   /**
    * Is this exactly a version from the history? Then somebody put it back on purpose, however
