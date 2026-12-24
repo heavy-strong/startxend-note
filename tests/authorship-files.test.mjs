@@ -93,3 +93,22 @@ test('노트 6,000개: 기능을 켜도 고치지 않은 파일은 바이트까�
   const after = sum(); assert.deepEqual(after, before); assert.equal(store.notes.length, 6000);
   await vault.close(); const again = performance.now(); await openStore(t, root); t.diagnostic(`open ${Math.round(opened)} ms, all origins ${Math.round(read)} ms, open again with 1,200 records ${Math.round(performance.now() - again)} ms`);
 });
+
+// ── Recovery and reports that are tried again ─────────────────────────────
+const memory = entries => ({ list: entries, read() { return this.list; }, write(root, list) { this.list = list; }, clear() { this.list = []; } });
+const copyOf = store => store.notes.find(item => item.title.includes('충돌'));
+for (const [name, at] of [['더 오래된', -60_000], ['더 새로운', 60_000]]) test(`${name} 임시 기록을 복구해도 노트와 사본에 출처가 남는다`, async t => {
+  const root = tempFolder(t); put(root, '가.md', ''); let { store, vault, note } = await openStore(t, root);
+  add(store, note('가'), '내 글\n', 'm'); add(store, note('가'), 'AI 글\n', 'a:x', ai); add(store, note('가'), '끝', 'm'); await store.flush();
+  const text = get(root, '가.md'), head = text.slice(0, text.indexOf('내 글')), short = head + '내 글\n끝, 저장 못 한 글', runs = [...(head ? [[head.length, 'unknown']] : []), [short.length - head.length, 'me']];
+  await vault.close(); ({ store, note } = await openStore(t, root, { journal: memory([{ path: '가.md', base: text, text: short, at: Date.now() + at, record: { version: 1, hash: textHash(short), runs, origins: {} } }]) }));
+  const full = at < 0 ? note('가') : copyOf(store), less = at < 0 ? copyOf(store) : note('가');
+  assert.equal(full.content, text); assert.match(shown(store, full), /m:내 글\n\|a:AI 글\n\|m:끝$/); assert.match(shown(store, less), /m:내 글\n끝, 저장 못 한 글$/); assert.equal(less.content.includes('AI 글'), false);
+});
+test('다시 시도해서 받아들인 밖의 글은 출처 모름이고 내 글은 그대로다', async t => {
+  const root = tempFolder(t); put(root, '가.md', '처음'); const { store, note, bridge } = await openStore(t, root), { create } = bridge; store.retry = 300;
+  add(store, note('가'), '\n내 글', 'm'); await store.flush(); const text = get(root, '가.md'); store.edit(note('가'), text.replace('처음', '안에서')); store.stopTimers();
+  bridge.create = async () => { throw new Error('disk full'); }; put(root, '가.md', text.replace('처음', '밖에서') + '\n밖의 글'); assert.ok(await until(() => store.missed.length)); bridge.create = create;
+  assert.ok(await until(() => copyOf(store) && note('가').content.endsWith('밖의 글'))); await store.flush();
+  assert.match(shown(store, note('가')), /m:\n내 글\|u:\n밖의 글$/); assert.match(shown(store, copyOf(store)), /밖에서\|m:\n내 글\|u:\n밖의 글$/);
+});

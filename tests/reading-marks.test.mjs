@@ -22,6 +22,9 @@ test('원문에서 찾지 못한 글은 출처 모름이다', () => {
   const [text, marks] = build(['a:x', '&amp; AI '], ['m', '내 글 \\* &lt; 끝']), found = kinds(markdown(text, { marks })); assert.ok(!found.some(item => item.startsWith('me:') && /AI|&/.test(item)), found.join('|'));
   const [plain, all] = build(['a:x', '&amp; 모두 AI']); assert.ok(kinds(markdown(plain, { marks: all })).every(item => item.startsWith('ai:')));
 });
+test('다르게 적힌 AI 글은 뒤에 있는 같은 내 글의 출처를 받지 않는다', () => {
+  const [text, marks] = build(['a:x', '&#44032;**굵게** '], ['m', '가']); assert.ok(!kinds(markdown(text, { marks })).some(item => item === 'me:가'), kinds(markdown(text, { marks })).join('|'));
+});
 test('포함한 노트는 그 노트의 출처를 따른다', () => {
   const [text, marks] = build(['m', '![[나]]']), [content, inner] = build(['a:x', 'AI 글']); assert.deepEqual(kinds(markdown(text, { marks, lookup: () => ({ content, marks: inner }) })), ['ai:AI 글']); assert.deepEqual(kinds(markdown(text, { marks, lookup: () => ({ content }) })), ['unknown:AI 글']);
 });
