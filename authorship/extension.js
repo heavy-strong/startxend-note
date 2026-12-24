@@ -3,7 +3,7 @@
 import { invertedEffects } from '@codemirror/commands';
 import { Annotation, EditorState, Facet, StateEffect, StateField, Transaction } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin } from '@codemirror/view';
-import { confirmation, correction, describe, each, editedSentences, fill, follow, kindOf, lengthOf, markAt, MINE, newId, originOf, paint, shared, slice, splice, UNKNOWN } from './core.js';
+import { confirmation, correction, describe, describeText, each, editedSentences, fill, follow, kindOf, lengthOf, markAt, MINE, newId, originOf, paint, shared, slice, splice, textOf, UNKNOWN } from './core.js';
 
 /**
  * Where text came from when the app itself inserted it: `{ kind, runs?, origins? }`.
@@ -270,7 +270,7 @@ function decorate(view, skip) {
     if (from >= to) continue;
     // One pass over the runs, however many lines are on the screen.
     const parts = slice(runs, from, to), text = state.doc.sliceString(from, to), edited = editedSentences(text, 0, { runs: parts, origins });
-    let before = from ? markAt(runs, from - 1) : null, at = 0, part = 0, used = 0, e = 0;
+    let before = from ? textOf(markAt(runs, from - 1), origins) : null, at = 0, part = 0, used = 0, e = 0;
     for (const line of text.split('\n')) {
       const end = at + line.length, pieces = [];
       while (part < parts.length) { const left = parts[part][0] - used, take = Math.min(left, end - at - pieces.reduce((n, p) => n + p[0], 0)); if (take > 0) pieces.push([take, parts[part][1]]); if (take === left) { part++; used = 0; } else { used += take; break; } }
@@ -279,15 +279,15 @@ function decorate(view, skip) {
         while (e < edited.length && edited[e].to <= at) e++;
         const changed = []; for (let i = e; i < edited.length && edited[i].from < end; i++) changed.push(edited[i]);
         const told = pieces.map(([, mark]) => mark).filter(mark => ['a', 'q'].includes(kindOf(mark)));
-        const first = told.find(mark => mark !== before);
-        const label = [first ? describe(first, origins) : '', changed.length ? 'AI 글을 고침' : ''].filter(Boolean).join(' · ');
+        const first = told.find(mark => textOf(mark, origins) !== before);
+        const label = [first ? describeText(first, origins) : '', changed.length ? 'AI 글을 고침' : ''].filter(Boolean).join(' · ');
         if (main !== MINE || kinds.size > 1) {
           result.push(Decoration.line({ class: `line-from-${NAMES[main]}${kinds.size > 1 ? ' line-mixed' : ''}`, attributes: label ? { 'data-from': label } : {} }).range(from + at));
         }
         let position = from + at;
         for (const [length, mark] of pieces) { const kind = kindOf(mark); if (kind !== MINE || kinds.size > 1) result.push(attribute(kind, describe(mark, origins), origins[originOf(mark)]?.state).range(position, position + length)); position += length; }
         for (const item of changed) result.push(Decoration.mark({ class: 'ai-edited' }).range(from + Math.max(at, item.from), from + Math.min(end, item.to)));
-        before = told.at(-1) ?? pieces.at(-1)?.[1];
+        before = textOf(told.at(-1) ?? pieces.at(-1)?.[1], origins);
       }
       // The line break itself
       if (part < parts.length) { used++; if (used === parts[part][0]) { part++; used = 0; } }

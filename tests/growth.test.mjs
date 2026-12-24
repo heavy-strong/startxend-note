@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { adopt, fill, fromRecord, kindOf, lengthOf, onlyKind, toRecord } from '../authorship/core.js';
-import { addDays, aiPieces, belongs, countsAsOwn, dressed, entry, folded, insertion, INTERVALS, isClose, knowledge, likeness, locate, monthly, parseIntervals, recalls, shownFor, snap, sourcesIn, states, subjectAt, todays, veil } from '../growth.js';
+import { adopt, describe, describeText, fill, fromRecord, kindOf, lengthOf, onlyKind, textOf, toRecord } from '../authorship/core.js';
+import { addDays, aiPieces, belongs, countsAsOwn, dressed, entry, folded, insertion, INTERVALS, isClose, knowledge, likeness, locate, monthly, parseIntervals, quoted, recalls, shownFor, snap, sourcesIn, states, subjectAt, todays, veil } from '../growth.js';
 import { holds, mergeGrowth, readGrowth } from '../shared/growth.js';
 
 /** `[['m', '글'], ['a:x', '글']]` → a note and its marks. */
@@ -129,4 +129,24 @@ test('the link from own text to its entry survives the record and another writer
   const note = { title: '제목', content: '', tags: [] }, { item, change, text } = put(note, null, 'rewrite', value('기압이 낮으면 일찍 끓는다')), marks = fromRecord(toRecord({ runs: change.runs, origins: change.origins }, text));
   assert.equal(marks.origins[item.id].how, 'rewritten'); assert.equal(knowledge({ ...note, content: text }, marks, [item]).length, 1);
   assert.equal(knowledge({ ...note, content: text }, adopt(marks, text, { runs: marks.runs.map(([length, mark]) => [length, mark[0]]), origins: {} }, text), [item]).length, 1);
+});
+
+test('the label speaks for the whole AI text, and each sentence for itself', () => {
+  const one = made([['a:x', AI], ['m', ' 내 글']]), { note, marks } = one, sources = ref(one), [first, second] = ['물은 섭씨 100도에서 끓는다.', '높은 산에서는 기압이 낮아서 더 낮은 온도에서 끓는다.'], mark = (state, quote, d = '01') => entry('check', { sources, state, quote }, at('2026-12-' + d));
+  const label = entries => { const shown = dressed(marks, states(note.content, marks, entries)), ai = shown.runs.filter(([, item]) => kindOf(item) === 'a').map(([, item]) => item); assert.equal(new Set(ai.map(item => textOf(item, shown.origins))).size, 1, 'one text, one label'); return [describeText(ai[0], shown.origins).split(' · ').at(-1), ...new Set(ai.map(item => describe(item, shown.origins).split(' · ').at(-1)))]; };
+  assert.deepEqual(label([]), ['미확인', '미확인']); assert.deepEqual(label([mark('wrong', first)]), ['일부 틀림', '틀림', '미확인']); assert.deepEqual(label([mark('checked', second)]), ['일부 확인', '미확인', '출처 확인']);
+  assert.deepEqual(label([mark('checked'), mark('wrong', second, '02')]), ['일부 틀림', '출처 확인', '틀림']); assert.equal(label([mark('wrong', first), mark('wrong', second)])[0], '틀림', 'the space between two wrong sentences does not count'); assert.deepEqual(label([mark('wrong')]), ['틀림', '틀림']);
+});
+
+test('AI text shown away from its note keeps its name and state, also after it was deleted there', () => {
+  const one = made([['a:x', AI], ['m', '\n\n'], ['a:y', '두 번째 AI 글은 따로 있다.']]), sources = ref(one), text = AI + '\n\n두 번째 AI 글은 따로 있다.', wrong = entry('check', { sources: sources.slice(1), state: 'wrong' });
+  for (const marks of [one.marks, { ...one.marks, runs: [] }]) { const shown = quoted(text, marks, sources), found = states(text, shown, [wrong]).filter(item => /\S/.test(text.slice(item.from, item.to))); assert.equal(lengthOf(shown.runs), text.length); assert.deepEqual(found.map(item => [item.mark, item.state]), [['a:x', 'unchecked'], ['a:y', 'wrong']]); }
+  assert.equal(kindOf(quoted('모르는 글', { runs: [], origins: {} }, [{ id: 'gone' }]).runs[0][1]), 'a'); assert.deepEqual(quoted('', one.marks, sources).runs, []);
+});
+
+test('a text written again takes the place of the earlier one in the list, and only there', () => {
+  const texts = ['첫 번째로 쓴 글이다', '두 번째로 쓴 글이다', '세 번째로 쓴 글이다'], items = []; for (const _ of texts) items.push(entry('rewrite', { replaces: items.at(-1)?.id }));
+  const all = made(texts.map((text, i) => ['m:' + items[i].id, text + '\n'])), list = (keep, entries = items) => { const parts = made(texts.flatMap((text, i) => keep.includes(i) ? [['m:' + items[i].id, text + '\n']] : [])); return knowledge(parts.note, parts.marks, entries).map(one => one.text); };
+  assert.deepEqual(knowledge(all.note, all.marks, items).map(one => one.text), [texts[2]]); assert.deepEqual(list([0, 2]), [texts[2]], 'the middle one was deleted'); assert.deepEqual(list([0, 1]), [texts[1]]); assert.deepEqual(list([0]), [texts[0]], 'the later ones were deleted');
+  const loop = [{ ...items[0], replaces: items[1].id }, items[1]]; assert.ok(list([0, 1], loop).length <= 1); assert.equal(list([0], [{ ...items[0], replaces: items[0].id }]).length, 1);
 });

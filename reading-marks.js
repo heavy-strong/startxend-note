@@ -1,6 +1,6 @@
 // Shows in the rendered note who wrote what. The renderer knows line numbers, not characters, so the
 // text of each block is looked up in its source lines. Where that fails, the text is 출처 모름.
-import { describe, editedSentences, kindOf, MINE, originOf, UNKNOWN } from './authorship/core.js';
+import { describe, describeText, editedSentences, kindOf, MINE, originOf, textOf, UNKNOWN } from './authorship/core.js';
 
 export const NAMES = { m: 'me', a: 'ai', q: 'quote', u: 'unknown' };
 export const MARKUP = /^(?:[\s>*_~`=[\]()#+\-.:|\\!<]|\d+[.)]|\[[ xX]\]|\[![\w-]+\][+-]?)*$/; // What may lie between two pieces of visible text
@@ -32,11 +32,11 @@ export function readingMarks(state) {
     const shown = visible(parts), kinds = kindsOf(parts); if (!kinds) return;
     const main = ['a', 'q', 'u', 'm'].find(kind => kinds.includes(kind));
     if (main !== MINE) token.attrJoin('class', `line-from-${NAMES[main]}${kinds.length > 1 ? ' line-mixed' : ''}`);
-    const told = shown.map(([, , mark]) => mark).filter(mark => 'aq'.includes(kindOf(mark))), first = told.find(mark => mark !== before);
+    const told = shown.map(([, , mark]) => mark).filter(mark => 'aq'.includes(kindOf(mark))), first = told.find(mark => textOf(mark, origins) !== before);
     const edited = kinds.includes('a') && editedSentences(source.slice(from, to), 0, { runs: parts.map(([a, b, mark]) => [b - a, mark]), origins }).length;
-    const label = [first ? describe(first, origins) : '', edited ? 'AI 글을 고침' : ''].filter(Boolean).join(' · ');
+    const label = [first ? describeText(first, origins) : '', edited ? 'AI 글을 고침' : ''].filter(Boolean).join(' · ');
     if (label) token.attrSet('data-from', label);
-    before = told.at(-1) ?? shown.at(-1)?.[2] ?? before;
+    before = textOf(told.at(-1) ?? shown.at(-1)?.[2], origins) ?? before;
   };
   const locate = (text, cursor, end) => {
     const at = text ? source.indexOf(text, cursor) : -1;

@@ -30,7 +30,7 @@ const refers = (item, source) => Boolean(source) && Array.isArray(item.sources) 
 /** `[{ from, to, mark }]` for the AI text in a range. */
 export function aiPieces(text, { runs }, from = 0, to = text.length) { const found = []; each(runs, Math.max(from, frontmatter(text).length), to, (a, b, mark) => { if (kindOf(mark) === 'a') found.push({ from: a, to: b, mark }); }); return found; }
 export const sourcesIn = (pieces, origins) => { const found = new Map(); for (const { mark } of pieces) { const source = sourceOf(mark, origins); if (source) found.set(source.id, source); } return [...found.values()]; };
-/** The same pieces, cut where the state changes: `{ from, to, mark, state }`. AI text starts as 미확인. */
+/** The same pieces, cut where the state changes: `{ from, to, mark, state, about }`. AI text starts as 미확인. `about` is the state of the whole text with that mark. */
 export function states(text, marks, entries) {
   const checks = entries.filter(item => item.type === 'check' && Object.hasOwn(STATES, item.state)), result = [], known = new Map();
   let lines; const near = piece => (lines ??= sentences(text)).filter(line => line.from < piece.to && line.to > piece.from);
@@ -47,6 +47,8 @@ export function states(text, marks, entries) {
     }
     let at = piece.from; for (const [length, state] of runs) result.push({ from: at, to: at += length, mark: piece.mark, state });
   }
+  const kinds = new Map(); for (const { from, to, mark, state } of result) if (/\S/.test(text.slice(from, to))) kinds.set(mark, (kinds.get(mark) ?? new Set()).add(state));
+  for (const item of result) { const all = kinds.get(item.mark); item.about = !all || all.size === 1 ? [...all ?? [item.state]][0] : all.has('wrong') ? 'somewrong' : 'somechecked'; }
   return result;
 }
 /** Marks for display only: each state gets an origin of its own, so that labels can name it. */
@@ -54,11 +56,20 @@ export function dressed(marks, pieces) {
   if (!pieces.length) return marks;
   const origins = { ...marks.origins }, changes = [], read = reader(marks);
   // A piece can be older than the marks, so it only counts where that AI text still is.
-  for (const { from, to, mark, state } of pieces) for (const [a, b, now] of read(from, to)) if (now === mark) { const id = `${originOf(mark)}.${state}`; origins[id] ??= { ...marks.origins[originOf(mark)], kind: 'ai', state }; changes.push({ from: a, to: b, runs: [[b - a, 'a:' + id]] }); }
+  for (const { from, to, mark, state, about } of pieces) for (const [a, b, now] of read(from, to)) if (now === mark) { const id = `${originOf(mark)}.${state}`; origins[id] ??= { ...marks.origins[originOf(mark)], kind: 'ai', state, about, base: mark }; changes.push({ from: a, to: b, runs: [[b - a, 'a:' + id]] }); }
   return changes.length ? { runs: splice(marks.runs, changes), origins } : marks;
 }
 /** Whole sentences around a selection, but never beyond the AI text it lies in. */
 export function snap(text, from, to) { const lines = sentences(text.slice(0, text.indexOf('\n', to) < 0 ? text.length : text.indexOf('\n', to))).filter(item => item.to > from && item.from < to); return lines.length ? { from: lines[0].from, to: lines.at(-1).to } : { from, to }; }
+
+/** AI text that is shown away from its note, with its marks: those of the note where the text is still known, otherwise of its first source. */
+export function quoted(text, marks, sources = []) {
+  const origins = { ...marks.origins }, ids = sources.map(source => Object.hasOwn(origins, source?.id) ? source.id : Object.keys(origins).find(id => origins[id].kind === 'ai' && source?.key && keyOf(origins[id]) === source.key)).filter(Boolean);
+  if (!ids.length) { ids.push('quoted'); origins.quoted = { kind: 'ai' }; }
+  let runs = fill(text.length, 'a:' + ids[0]);
+  for (const id of ids.slice(1)) for (const { from, to } of sentences(origins[id].text ?? '')) { const line = origins[id].text.slice(from, to).trim(); for (let at = text.indexOf(line); at >= 0; at = text.indexOf(line, at + line.length)) runs = paint(runs, [{ from: at, to: at + line.length, mark: 'a:' + id }]); }
+  return { runs, origins };
+}
 
 // ── Folding ────────────────────────────────────────────────────────────────
 /** Pieces of text joined where only space lies between them, without space at the ends. */
@@ -183,8 +194,12 @@ const typed = (text, runs, wanted) => { const parts = []; let at = 0; for (const
 /** What the person typed in a dialog, without anything pasted. */
 export const typedText = ({ text, marks }) => typed(text, marks.runs, MINE);
 export const countsAsOwn = value => letters(typedText(value)) >= OWN_MIN;
-/** 내 지식 of one note: text written in own words that is still there. */
-export function knowledge(note, marks, entries) { return entries.filter(item => item.type === 'rewrite').map(item => ({ note, item, text: typed(note.content, marks.runs, MINE + ':' + item.id) })).filter(({ text }) => letters(text) >= OWN_MIN); }
+/** 내 지식 of one note: text written in own words that is still there, without versions that were written again later. */
+export function knowledge(note, marks, entries) {
+  const found = entries.filter(item => item.type === 'rewrite').map(item => ({ note, item, text: typed(note.content, marks.runs, MINE + ':' + item.id) })).filter(({ text }) => letters(text) >= OWN_MIN), before = new Map(entries.map(item => [item.id, item.type === 'rewrite' && item.replaces])), old = new Set();
+  for (const { item } of found) for (let id = item.replaces; id && id !== item.id && !old.has(id); id = before.get(id)) old.add(id);
+  return found.filter(({ item }) => !old.has(item.id));
+}
 
 // ── A month ────────────────────────────────────────────────────────────────
 export const GAPS = [['일주일 안', 7], ['한 달 안', 31], ['한 달 넘게 지난 뒤', Infinity]];

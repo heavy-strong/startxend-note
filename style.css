@@ -137,6 +137,8 @@ body.dark{--share-ink:#9eafa4;--ai-ink:#c4b0ff;--quote-line:#7d8a83;--unknown-li
 .ai-fold{font:12px/1.6 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:rgba(var(--ai),.13);color:var(--ai-ink);padding:3px 10px;border-radius:6px;vertical-align:baseline}
 .ai-fold:hover{background:rgba(var(--ai),.22)}
 .ai-wrong{text-decoration:line-through;text-decoration-color:var(--wrong);text-decoration-thickness:1.5px}
+/* The line through a text is not read aloud, so this says it. */
+.ai-wrong::before{content:'틀림: ';position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 #write-dialog{width:min(1040px,calc(100vw - 32px));max-width:none;max-height:calc(100vh - 32px);overflow:auto}
 #write-title{font-size:17px;line-height:1.5}
 #write-hint{font-size:12px;color:var(--share-ink);margin:4px 0 14px}

@@ -1,8 +1,8 @@
 // The screens for own thoughts next to AI text (docs/growth.md). Rules live in growth.js, files in store.js.
-import { fromRecord, LABELS, originOf, percentages, sentences, shares, splice, toRecord } from './authorship/core.js';
+import { fromRecord, LABELS, originOf, percentages, sentences, shares, slice, splice, toRecord } from './authorship/core.js';
 import { localDay } from './core.js';
 import { createEditor } from './editor.js';
-import { aiPieces, countsAsOwn, daysBetween, dressed, entry, folded, foldingOff, insertion, INTERVALS, isClose, knowledge, monthly, parseIntervals, PER_DAY, questionFor, QUOTE_MAX, recalls, RESULTS, shownFor, sourceOf, sourcesIn, STATES, states, subjectAt, todays, typedText, veil } from './growth.js';
+import { aiPieces, countsAsOwn, daysBetween, dressed, entry, folded, foldingOff, insertion, INTERVALS, isClose, knowledge, monthly, parseIntervals, PER_DAY, questionFor, quoted, QUOTE_MAX, recalls, RESULTS, shownFor, sourceOf, sourcesIn, STATES, states, subjectAt, todays, typedText, veil } from './growth.js';
 import { info } from './notes.js';
 import { escapeHTML, markdown } from './markdown.js';
 
@@ -55,8 +55,9 @@ export function createGrowth(app) {
     const here = app.mode() !== 'preview' && !partsOf(note).length && pieces.find(piece => piece.from <= from && piece.to >= from);
     return here ? { note, marks, scope: 'block', pieces: pieces.filter(piece => piece.mark === here.mark) } : { note, marks, scope: 'all', pieces };
   }
+  const reach = (piece, lines) => lines.length ? { from: piece.from + lines[0].from, to: piece.from + lines.at(-1).to } : {};
   /** Selected sentences of each piece. */
-  const chosen = ({ note, pieces, from, to }) => pieces.map(piece => { const part = note.content.slice(piece.from, piece.to); return { ...piece, quote: sentences(part).filter(line => piece.from + line.from < to && piece.from + line.to > from).map(line => part.slice(line.from, line.to).trim()).join('\n') }; }).filter(piece => piece.quote);
+  const chosen = ({ note, pieces, from, to }) => pieces.map(piece => { const part = note.content.slice(piece.from, piece.to); return { ...piece, quote: sentences(part).filter(line => piece.from + line.from < to && piece.from + line.to > from).map(line => part.slice(line.from, line.to).trim()).join('\n'), ...reach(piece, sentences(part).filter(line => piece.from + line.from < to && piece.from + line.to > from)) }; }).filter(piece => piece.quote);
   function showTarget() {
     const at = target(), select = $('#check-state'); if (!at) return;
     $('#check-scope').textContent = { selection: '고른 AI 글', block: '이 AI 글', all: 'AI 글 전체', none: 'AI 글' }[at.scope]; select.disabled = at.scope === 'none';
@@ -99,6 +100,13 @@ export function createGrowth(app) {
   }
   /** Both texts next to each other. Nothing can be changed here any more. */
   function reveal(label, html) { writer.setReadOnly(true); other({ label, html }); $('#write-other').focus(); }
+  /** Text of a note with the marks it has everywhere else: who wrote it, and the state of AI text. */
+  const marked = (note, text, marks) => markdown(text, { lookup: app.lookup, marks: marks && dressed(marks, states(text, marks, entriesOf(note))) });
+  /** Several parts of a note as one text. */
+  function excerpt(note, parts) {
+    const marks = marksOf(note), texts = parts.map(part => note.content.slice(part.from, part.to)), runs = splice([], [{ from: 0, to: 0, runs: parts.flatMap((part, i) => [...(i ? [[2, 'm']] : []), ...slice(marks.runs, part.from, part.to)]) }]);
+    return { text: texts.join('\n\n'), marks: { runs, origins: marks.origins } };
+  }
   const changeButton = (note, subject) => ['생각이 바뀌었어요', () => change(note, subject)];
   /** Puts the text into the note. Returns false, and keeps everything as it is, if that is not possible now. */
   function put(type, { subject, result, data = {} }) {
@@ -117,28 +125,31 @@ export function createGrowth(app) {
   function thought() {
     const note = app.current(), marks = note && marksOf(note), parts = note ? partsOf(note) : []; if (!parts.length) return toast('접어 둔 AI 글이 없습니다.');
     const pieces = aiPieces(note.content, marks).filter(piece => parts.some(part => piece.from < part.to && piece.to > part.from)), sources = sourcesIn(pieces, marks.origins), about = new Set(parts.map(part => subjectAt(note, marks, entriesOf(note), part.from))), subject = about.size === 1 ? [...about][0] : note.title;
-    const html = markdown(parts.map(part => note.content.slice(part.from, part.to)).join('\n\n'));
+    const ai = excerpt(note, parts);
     const save = () => {
       if (nothing()) return;
       if (!put('thought', { subject, data: { sources } })) return;
       for (const { id } of sources) opened.add(id); app.changed();
-      reveal('AI 글', html); say('내 생각을 노트에 저장했습니다.'); actions([changeButton(note, subject), ['닫기', close, 'primary']]);
+      reveal('AI 글', marked(note, ai.text, ai.marks)); say('내 생각을 노트에 저장했습니다.'); actions([changeButton(note, subject), ['닫기', close, 'primary']]);
     };
     show({ type: 'thought', note, key: 'thought:' + sources.map(source => source.id).join(), title: '내 생각 먼저', hint: subject, otherLabel: 'AI 글', cover: '내 생각을 저장하면 AI 글이 여기에 보입니다.', submit: save, buttons: [['그냥 펼치기', () => { close(); unfold(); }], ['저장하고 AI 글 보기', save, 'primary']] });
   }
   function rewrite() {
     const at = target(); if (!at || at.scope === 'none') return toast('내 말로 다시 쓸 AI 글을 고르세요.');
     const { note, marks } = at, problem = usable(note); if (problem) return toast(problem);
-    const quote = (at.scope === 'selection' ? chosen(at).map(piece => piece.quote) : at.pieces.map(piece => note.content.slice(piece.from, piece.to).trim())).filter(Boolean).join('\n\n'), sources = sourcesIn(at.pieces, marks.origins);
+    const parts = (at.scope === 'selection' ? chosen(at) : at.pieces).filter(part => /\S/.test(note.content.slice(part.from, part.to))), ai = excerpt(note, parts), quote = ai.text.trim(), sources = sourcesIn(at.pieces, marks.origins);
     if (!sources.length || !quote) return toast('누가 쓴 글인지 자세한 기록이 없는 AI 글이라 연결할 수 없습니다.');
-    const subject = subjectAt(note, marks, entriesOf(note), at.pieces[0].from);
+    explain({ note, ai, quote, sources, subject: subjectAt(note, marks, entriesOf(note), at.pieces[0].from) });
+  }
+  /** `replaces` is the id of an earlier version that this one takes the place of in the list. */
+  function explain({ note, ai, quote, sources, subject, replaces }) {
     const save = () => {
       if (nothing()) return;
-      const close = isClose(typedText(ownValue()), quote), done = put('rewrite', { subject, data: { sources, quote: quote.slice(0, QUOTE_MAX), close } }); if (!done) return;
-      reveal('AI 글', markdown(quote)); actions([changeButton(note, subject), ['닫기', () => $('#write-dialog').close(), 'primary']]);
+      const close = isClose(typedText(ownValue()), quote), done = put('rewrite', { subject, data: { sources, quote: quote.slice(0, QUOTE_MAX), close, ...(replaces ? { replaces } : {}) } }); if (!done) return;
+      reveal('AI 글', marked(note, ai.text, ai.marks)); actions([changeButton(note, subject), ['닫기', () => $('#write-dialog').close(), 'primary']]);
       say(!done.counts ? '노트에 저장했습니다. 직접 입력한 글이 거의 없어 내 지식으로 기록하지는 않았습니다.' : close ? '내 지식으로 저장했습니다. AI 글과 표현이 거의 같습니다.' : '내 지식으로 저장했습니다.');
     };
-    show({ type: 'rewrite', note, key: `rewrite:${sources.map(source => source.id).join()}:${quote.length}`, title: '내 말로 다시 쓰기', hint: `${subject} — 기억나는 대로 설명해 보세요.`, otherLabel: 'AI 글', cover: '다 쓰면 AI 글이 여기에 보입니다.', submit: save, buttons: [['저장하고 비교하기', save, 'primary']] });
+    show({ type: 'rewrite', note, key: `rewrite:${replaces ?? sources.map(source => source.id).join()}:${quote.length}`, title: '내 말로 다시 쓰기', hint: `${subject} — 기억나는 대로 설명해 보세요.`, otherLabel: 'AI 글', cover: '다 쓰면 AI 글이 여기에 보입니다.', submit: save, buttons: [['저장하고 비교하기', save, 'primary']] });
   }
   function change(note = app.current(), subject = note && subjectAt(note, marksOf(note), entriesOf(note), app.mode() === 'preview' ? 0 : editor.selection.from)) {
     if (!note) return toast('먼저 노트를 여세요.');
@@ -166,7 +177,7 @@ export function createGrowth(app) {
     const subject = String(item.subject ?? note.title);
     const seeNote = () => {
       const seen = store.notes.includes(note) && shownFor(note, marksOf(note), entriesOf(note), item); if (!seen) return say('지금은 이 글을 물을 수 없습니다. 노트가 바뀌었거나 AI 글을 다시 확인해야 합니다.');
-      const wrote = /\S/.test(writer.text); reveal('노트에 있는 글', markdown(seen.text, { lookup: app.lookup, marks: seen.marks }));
+      const wrote = /\S/.test(writer.text); reveal('노트에 있는 글', marked(note, seen.text, seen.marks));
       say([seen.gone ? '이 글은 노트에서 지워졌습니다. 등록할 때의 글입니다.' : seen.changed ? '등록한 뒤 노트의 글이 바뀌었습니다.' : '', seen.left ? `확인하지 않았거나 틀린 AI 글 ${seen.left}곳은 뺐습니다.` : '', '기억한 것과 맞았나요?'].filter(Boolean).join(' '));
       $('#write-keep').hidden = !wrote; $('#write-keep input').checked = true;
       actions(Object.entries(RESULTS).map(([result, label]) => [label, () => {
@@ -190,7 +201,7 @@ export function createGrowth(app) {
     box.innerHTML = [
       group('오늘의 질문', due.length ? `<ul class="rows">${asked}</ul>` : '<p class="quiet">오늘은 물어볼 것이 없습니다. 노트에서 <b>다시 떠올리기에 추가</b>를 누르면 며칠 뒤 여기에 나옵니다.</p>', 'growth-today'),
       kept.length ? group('쓰다 만 글', `<ul class="rows">${kept.map(([key, draft]) => row(esc(short(draft.text)), `${esc(draft.note)} · 아직 노트에 저장하지 않았습니다`, `<button data-draft-note="${esc(key)}">새 노트로 저장</button><button data-draft-drop="${esc(key)}">지우기</button>`)).join('')}</ul>`, 'growth-drafts') : '',
-      group('내 지식', own.length ? `<ul class="rows">${own.slice(0, 20).map((one, i) => row(esc(short(one.text)), `${link(one.note, one.item.subject || one.note.title)} · ${korean(one.item.day)}`, `<button data-compare="${i}">AI 글과 나란히 보기</button>`)).join('')}</ul>${own.length > 20 ? `<p class="quiet">최근 20개를 보여 줍니다.</p>` : ''}` : '<p class="quiet">AI 글을 내 말로 다시 쓰면 여기에 모입니다.</p>', 'growth-own'),
+      group('내 지식', own.length ? `<ul class="rows">${own.slice(0, 20).map((one, i) => row(esc(short(one.text)), `${link(one.note, one.item.subject || one.note.title)} · ${korean(one.item.day)}${one.item.close === true ? ' · AI 글과 표현이 거의 같음' : ''}`, `${one.item.close === true ? `<button data-again="${i}" aria-label="${esc(one.item.subject || one.note.title)} 다시 써 보기">다시 써 보기</button>` : ''}<button data-compare="${i}">AI 글과 나란히 보기</button>`)).join('')}</ul>${own.length > 20 ? `<p class="quiet">최근 20개를 보여 줍니다.</p>` : ''}` : '<p class="quiet">AI 글을 내 말로 다시 쓰면 여기에 모입니다.</p>', 'growth-own'),
       group(`<span>월간 기록</span><span class="month"><button data-month="-1" aria-label="이전 달">‹</button><span aria-live="polite">${year}년 ${number}월</span><button data-month="1" aria-label="다음 달" ${month >= day.slice(0, 7) ? 'disabled' : ''}>›</button></span>`, `
         <h3>다시 떠올린 것</h3>${count ? `<table><thead><tr><th scope="col">지난번 이후</th><th scope="col">맞음</th><th scope="col">일부만</th><th scope="col">다름</th></tr></thead><tbody>${gaps.map(gap => `<tr><th scope="row">${gap.name}</th><td>${gap.right}</td><td>${gap.partly}</td><td>${gap.wrong}</td></tr>`).join('')}</tbody></table>` : '<p class="quiet">없습니다.</p>'}
         <h3>내 말로 다시 쓴 것</h3>${subjects(rewritten)}<h3>생각이 바뀐 주제</h3>${subjects(changed)}
@@ -200,7 +211,8 @@ export function createGrowth(app) {
     box.onclick = event => {
       const data = event.target.closest('button')?.dataset; if (!data) return;
       if (data.answerRecall) answer(due[data.answerRecall]);
-      if (data.compare) { const { item, text } = own[data.compare]; show({ title: '내 지식', hint: item.subject, value: { text, marks: { runs: [[text.length, 'm']], origins: {} } }, buttons: [['닫기', close, 'primary']] }); other({ label: '원래 AI 글', html: markdown(String(item.quote ?? '')) }); $('#write-actions .primary').focus(); }
+      if (data.compare) { const { note, item, text } = own[data.compare], quote = String(item.quote ?? ''); show({ title: '내 지식', hint: item.subject, value: { text, marks: { runs: [[text.length, 'm']], origins: {} } }, buttons: [['닫기', close, 'primary']] }); other({ label: '원래 AI 글', html: marked(note, quote, quoted(quote, marksOf(note), item.sources)) }); $('#write-actions .primary').focus(); }
+      if (data.again) { const { note, item } = own[data.again], quote = String(item.quote ?? ''), problem = usable(note); if (problem) toast(problem); else explain({ note, ai: { text: quote, marks: quoted(quote, marksOf(note), item.sources) }, quote, sources: item.sources ?? [], subject: item.subject || note.title, replaces: item.id }); }
       if (data.month) { const next = new Date(year, number - 1 + Number(data.month), 1); month = localDay(next).slice(0, 7); render(box); box.querySelector(`[data-month="${data.month}"]:not(:disabled), [data-month="-1"]`)?.focus(); }
       if (data.stop) { const { note, item } = list[data.stop]; void store.addGrowth(note, [entry('stop', { recall: item.id })]); render(box); toast('이 질문은 더 묻지 않습니다. 노트는 그대로입니다.'); }
       if (data.draftNote) { const draft = drafts()[data.draftNote], marks = fromRecord({ ...draft.record, text: draft.text }); void app.createNote(`${draft.note} - 쓰다 만 글`, draft.text, marks ?? undefined).then(note => { if (note) setDraft(data.draftNote, null); }); }

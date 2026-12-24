@@ -148,7 +148,7 @@ export function createEditor(parent, { onChange, onOpenLink, suggest, onPaste, o
     /** What to fold and which AI text was checked. Nothing happens if it is already shown like this. */
     layer(parts, pieces) {
       const now = view.state.field(layer), same = (a, b, keys) => a.length === b.length && a.every((item, i) => keys.every(key => item[key] === b[i][key]));
-      if (!same(now.parts, parts, ['from', 'to']) || !same(now.pieces, pieces, ['from', 'to', 'mark', 'state'])) view.dispatch({ effects: setLayer.of({ parts, pieces }) });
+      if (!same(now.parts, parts, ['from', 'to']) || !same(now.pieces, pieces, ['from', 'to', 'mark', 'state', 'about'])) view.dispatch({ effects: setLayer.of({ parts, pieces }) });
     },
     setReadOnly(value) { if (value !== readOnly) { readOnly = value; view.dispatch({ effects: editable.reconfigure(value ? locked : []) }); } },
     /** Bring in text from another program. The caret, selection and own undo steps stay where they are. */
