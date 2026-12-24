@@ -1,7 +1,7 @@
 const { app, BrowserWindow, ipcMain, shell, dialog, Menu, protocol, net } = require('electron');
+const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { VaultFile } = require('./vault.cjs');
 
 app.setName('Folio Desktop');
 app.setPath('userData', process.env.FOLIO_USER_DATA_DIR || path.join(app.getPath('appData'), 'Folio Desktop'));
@@ -13,7 +13,10 @@ let window;
 let closeApproved = false;
 let quitting = false;
 let closeRequest = false;
-const vault = new VaultFile(path.join(app.getPath('userData'), 'Vault'));
+const legacyFile = path.join(app.getPath('userData'), 'Vault', 'folio-vault.json');
+let modules; // ES modules, loaded once at startup
+let settings;
+let vault = null;
 
 function trusted(event) {
   return window && !window.isDestroyed() && event.sender === window.webContents
@@ -68,8 +71,11 @@ function createWindow() {
 
 if (!app.requestSingleInstanceLock()) { console.log('Folio Desktop이 이미 실행 중입니다. 기존 창을 활성화합니다.'); app.quit(); }
 else {
-  app.on('second-instance', () => { if (!window) { if (app.isReady()) createWindow(); } else { if (window.isMinimized()) window.restore(); window.show(); window.focus(); } });
-  app.whenReady().then(() => {
+  app.on('second-instance', () => { if (!window) { if (settings) createWindow(); } else { if (window.isMinimized()) window.restore(); window.show(); window.focus(); } });
+  app.whenReady().then(async () => {
+    const [{ FolderVault }, { readJsonVault, convertJsonVault }, { Settings, checkVaultFolder }] = await Promise.all([import('./folder-vault.mjs'), import('./convert-json.mjs'), import('./settings.mjs')]);
+    modules = { FolderVault, readJsonVault, convertJsonVault, checkVaultFolder };
+    settings = new Settings(path.join(app.getPath('userData'), 'settings.json'));
     const dist = path.join(__dirname, '..', 'dist');
     protocol.handle('folio', request => {
       const url = new URL(request.url);
@@ -79,23 +85,53 @@ else {
       if (!file.startsWith(dist + path.sep)) return new Response('Not found', { status: 404 });
       return net.fetch(pathToFileURL(file).toString());
     });
-    ipcMain.handle('folio:load', event => { if (!trusted(event)) throw new Error('Unauthorized'); return vault.load(); });
-    ipcMain.handle('folio:save-patch', (event, patch, revision) => {
+    const handle = (name, work) => ipcMain.handle(name, async (event, ...args) => {
       if (!trusted(event)) throw new Error('Unauthorized');
-      try { return vault.savePatch(patch, revision); }
+      try { return await work(...args); }
       catch (error) {
-        // The unsaved patch now only exists in the page's journal, which Chromium writes lazily.
+        // Text that could not be saved now only exists in the page's journal, which Chromium writes lazily.
         event.sender.session.flushStorageData();
         throw error;
       }
     });
-    ipcMain.handle('folio:show-vault', event => { if (!trusted(event)) throw new Error('Unauthorized'); shell.showItemInFolder(vault.file); });
+    const legacyCount = () => { try { return modules.readJsonVault(legacyFile)?.notes.length ?? 0; } catch { return 0; } };
+    const info = () => ({
+      vault: settings.vault && fs.existsSync(settings.vault) ? settings.vault : null, missing: settings.vault && !fs.existsSync(settings.vault) ? settings.vault : null,
+      recent: settings.recent.filter(root => fs.existsSync(root)), legacy: legacyCount(),
+    });
+    const use = root => { settings.use(modules.checkVaultFolder(root, { home: app.getPath('home'), appData: app.getPath('userData') })); return info(); };
+    const pick = async options => (await dialog.showOpenDialog(window, { properties: ['openDirectory', 'createDirectory'], ...options })).filePaths[0];
+    handle('folio:info', info);
+    handle('folio:choose', async () => { const root = await pick({ message: '노트 폴더 선택', buttonLabel: '이 폴더 열기' }); return root ? use(root) : null; });
+    handle('folio:use', root => { if (!settings.recent.includes(root)) throw new Error('최근에 연 폴더가 아닙니다.'); return use(root); });
+    handle('folio:convert', async () => {
+      const parent = await pick({ message: '새 노트 폴더를 만들 위치 선택', buttonLabel: '여기에 만들기' });
+      if (!parent) return null;
+      let target = path.join(parent, 'Folio 노트');
+      for (let i = 1; fs.existsSync(target); i++) target = path.join(parent, `Folio 노트 ${i}`);
+      const report = modules.convertJsonVault(legacyFile, target);
+      use(target);
+      return report;
+    });
+    handle('folio:open', async () => {
+      await vault?.close();
+      const contents = window.webContents;
+      vault = new modules.FolderVault(settings.vault, {
+        onChange: change => { if (!contents.isDestroyed()) contents.send('folio:change', change); },
+        onError: error => console.error('Folio vault:', error),
+        discard: file => shell.trashItem(file),
+      });
+      return vault.open();
+    });
+    // The renderer names files relative to the open folder; FolderVault refuses anything outside it.
+    for (const method of ['save', 'create', 'move', 'mkdir', 'trash', 'restore', 'purge', 'setStarred', 'refresh']) handle('folio:' + method, (...args) => { if (!vault) throw new Error('열린 폴더가 없습니다.'); return vault[method](...args); });
+    handle('folio:show-vault', () => { if (vault) shell.openPath(vault.root); });
     ipcMain.on('folio:ready-to-close', event => { if (trusted(event)) { closeApproved = true; window.close(); } });
     ipcMain.on('folio:cancel-close', async (event, message) => {
       if (!trusted(event)) return;
       const wasQuitting = quitting;
       quitting = false;
-      const result = await dialog.showMessageBox(window, { type: 'warning', message: '저장하지 못한 변경이 있습니다.', detail: `${String(message).slice(0, 500)}\n\n계속 편집하면서 설정에서 JSON으로 백업할 수 있습니다.`, buttons: ['계속 편집', '저장하지 않고 닫기'], defaultId: 0, cancelId: 0 });
+      const result = await dialog.showMessageBox(window, { type: 'warning', message: '저장하지 못한 변경이 있습니다.', detail: `${String(message).slice(0, 500)}\n\n닫으면 다음 실행에서 이 변경을 다시 합칩니다.`, buttons: ['계속 편집', '저장하지 않고 닫기'], defaultId: 0, cancelId: 0 });
       closeRequest = false;
       if (result.response === 1 && window) { closeApproved = true; quitting = wasQuitting; window.close(); }
     });
@@ -109,6 +145,7 @@ else {
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   });
   app.on('before-quit', () => { quitting = true; });
+  app.on('will-quit', () => { void vault?.close(); });
   // Asking the page to save cancels the original quit, so finish it once the window is gone.
   app.on('window-all-closed', () => { if (quitting || process.platform !== 'darwin') app.quit(); });
   process.on('message', message => { if (message === 'folio:quit') app.quit(); });

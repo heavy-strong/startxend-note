@@ -1,0 +1,23 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { FolderVault } from '../desktop/folder-vault.mjs';
+import { NoteStore } from '../store.js';
+
+export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+export async function until(check, ms = 8000) { const end = Date.now() + ms; while (Date.now() < end) { if (await check()) return true; await sleep(10); } return false; }
+export function tempFolder(t) { const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'folio-test-'))); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return dir; }
+/** The real store on the real file layer; only the Electron window is missing. */
+export async function openStore(t, root, { journal } = {}) {
+  let send = () => {};
+  const errors = [], notices = [], texts = [];
+  const vault = new FolderVault(root, { onChange: change => send(change), onError: error => errors.push(error) });
+  const bridge = { onChange: fn => { send = fn; } };
+  for (const name of ['open', 'save', 'create', 'move', 'mkdir', 'trash', 'restore', 'purge', 'setStarred']) bridge[name] = async (...args) => structuredClone(await vault[name](...args));
+  const store = new NoteStore(bridge, { notice: text => notices.push(text), text: (note, text) => texts.push([note.path, text]) }, { journal });
+  const recovered = await store.load();
+  t.after(() => { store.stopTimers(); clearTimeout(store.missedTimer); return vault.close(); });
+  return { store, vault, bridge, errors, notices, texts, recovered, note: title => store.notes.find(note => note.title === title && !note.deleted) };
+}
+export const files = root => fs.readdirSync(root, { recursive: true }).filter(name => name.endsWith('.md') && !name.split('/').some(part => part.startsWith('.')));
+export const allText = root => files(root).map(name => fs.readFileSync(path.join(root, name), 'utf8')).join('\n');

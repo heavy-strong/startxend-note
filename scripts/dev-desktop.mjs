@@ -35,14 +35,14 @@ async function restart() {
   if (!shuttingDown) launch();
   restarting = false;
 }
-const watcher = watch(new URL('../desktop/', import.meta.url), (_event, filename) => {
-  if (!filename?.endsWith('.cjs')) return;
+const watchers = ['../desktop/', '../shared/'].map(folder => watch(new URL(folder, import.meta.url), (_event, filename) => {
+  if (!/\.[cm]?js$/.test(filename ?? '')) return;
   clearTimeout(timer); timer = setTimeout(() => void restart(), 250);
-});
+}));
 async function stop() {
   if (shuttingDown) return;
   shuttingDown = true;
-  clearTimeout(timer); watcher.close();
+  clearTimeout(timer); watchers.forEach(watcher => watcher.close());
   if (child && child.exitCode === null && child.connected) child.send('folio:quit');
   await server.close();
 }

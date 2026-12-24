@@ -1,106 +1,351 @@
-import {escapeHTML as esc,links,markdown,validateVault,localDay} from './core.js';
-import { desktop, loadVault, saveVault, flushVault, vaultPath, showVault, onStorage, hasUnsaved } from './storage.js';
+import { localDay, validateVault } from './core.js';
+import { escapeHTML as esc, markdown } from './markdown.js';
+import { backlinks, buildIndex, dailyTemplate, expandTemplate, folderTree, frontmatter, hasTag, inFolder, info, linkable, norm, renameLinks, resolve, search as searchNotes, snippet, templates } from './notes.js';
+import { createEditor, format } from './editor.js';
+import { NoteStore } from './store.js';
 import { decodeText } from './text.js';
-const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
-const events = new AbortController();
-const listen = (element, name, handler) => element.addEventListener(name, handler, { signal: events.signal });
-const KEY='folio-vault-v1';const PAGE=120;let shown=PAGE;let section='all',filter='',sort='updated',current=null,view='grid';
-const now=Date.now();const make=(title,content,folder,tags=[],star=false)=>({id:crypto.randomUUID(),title,content,folder,tags,star,created:now,updated:now,deleted:false});
-const initial=()=>({folders:['일상의 기록','프로젝트','배움과 영감'],notes:[
-make('나의 생각이 연결되는 곳','매일의 작은 기록이 모여 나만의 지식이 됩니다.\n\n## Folio에 오신 것을 환영해요\n이곳은 오직 나의 생각을 위한 공간입니다. 자유롭게 쓰고, 연결하고, 다시 발견하세요.\n\n- Markdown으로 생각 정리하기\n- [[나만의 지식 정원 가꾸기]]로 노트 연결하기\n- 태그와 폴더로 기록 모으기\n\n> 완벽한 문장보다, 오늘의 한 줄이 더 소중해요.','일상의 기록',['시작하기','기록'],true),
-make('나만의 지식 정원 가꾸기','수집한 정보를 나의 언어로 바꾸는 일. 지식은 연결될 때 더 깊어집니다.\n\n## 연결하는 습관\n새로운 아이디어가 떠오르면 [[나의 생각이 연결되는 곳]]에 기록해 보세요.\n\n## 작은 실천\n- [x] 나만의 노트 공간 만들기\n- [ ] 오늘 배운 것 한 가지 기록하기\n- [ ] 두 개의 생각 연결하기','배움과 영감',['생각','지식관리'],true),
-make('만들고 싶은 것들','일상에서 발견한 작은 불편함, 그리고 그것을 해결할 재미있는 아이디어들.\n\n## 나만의 프로젝트\n- 조용히 집중할 수 있는 노트 앱\n- 읽은 책의 문장을 모으는 공간\n- 나만의 산책 지도\n\n[[이번 주의 작은 목표]]부터 시작해 보자.','프로젝트',['아이디어','프로젝트']),
-make('이번 주의 작은 목표','큰 계획보다 꾸준한 작은 한 걸음. 이번 주에 지키고 싶은 약속들.\n\n- [ ] 매일 10분 글쓰기\n- [x] 작업 공간 정리하기\n- [ ] 책 한 권 끝까지 읽기\n- [ ] 새로운 아이디어 하나 실험하기','일상의 기록',['루틴','기록']),
-make('좋은 문장을 수집하는 마음','책 속에서, 대화 속에서 오래 머무르는 문장들이 있다. 잊기 전에 적어 두기.\n\n> 기록은 미래의 나에게 보내는 편지다.\n\n## 오늘의 생각\n다시 읽고 싶은 문장을 여기에 모아 보세요.\n\n[[나만의 지식 정원 가꾸기]]','배움과 영감',['독서','영감']),
-make('느리게, 꾸준하게','잠시 멈추면 보이는 것들. 산책하며 떠오른 생각과 일상의 작은 발견들.\n\n## 나의 속도 찾기\n모든 것을 한 번에 정리할 필요는 없다. 오늘의 작은 메모 하나면 충분하다.\n\n**꾸준함은 가장 조용한 힘이다.**','일상의 기록',['생각','일상'])]});
-let state;let loadFailed=false;let loadError='';let recovered=0;
-try{const loaded=await loadVault();state=loaded.vault??initial();recovered=loaded.recovered;}catch(error){state={notes:[],folders:[]};loadFailed=true;loadError=error.message;}
-if(import.meta.hot?.data.uiState)state=import.meta.hot.data.uiState;
-const active=()=>state.notes.filter(n=>!n.deleted);const note=()=>state.notes.find(n=>n.id===current);
-// A popover shares the top layer with modal dialogs, so messages stay visible above the editor.
-function toast(text){const el=$('#toast');el.textContent=text;if(el.matches(':popover-open'))el.hidePopover();el.showPopover();clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.hidePopover(),3500);}
-function persist(){if(loadFailed){toast(loadError);return false;}saveVault(state);return true;}
-// A vault that could not be read must not look like an empty one that accepts notes.
-function writable(){if(loadFailed)toast(loadError);return !loadFailed;}
-onStorage({
- status(kind,error){$('#save-status').textContent={saving:'저장 중…',saved:'저장됨',error:'저장 실패'}[kind];$('#save-status').title=error?.message??'';if(kind==='error')toast('저장하지 못했습니다. 계속 입력하면 다시 시도합니다. '+error.message);},
- merged(conflicts){render();refreshEditor();toast(conflicts?`다른 곳에서도 바뀐 노트 ${conflicts}개는 “(충돌 사본)”으로 함께 보관했습니다.`:'다른 곳에서 바뀐 내용을 합쳤습니다.');},
-});
-function title(){return ({all:'모든 노트',star:'즐겨찾기',daily:'일일 노트',graph:'그래프 뷰',trash:'휴지통',folder:filter,tag:'# '+filter})[section];}
-function render(){
- const nav=[['all','▤','모든 노트',active().length],['star','☆','즐겨찾기',active().filter(n=>n.star).length],['daily','▦','일일 노트',''],['graph','♧','그래프 뷰',''],['trash','♲','휴지통',state.notes.filter(n=>n.deleted).length]];
- $('#navigation').innerHTML=nav.map(([id,icon,label,count])=>`<button data-section="${id}" class="${section===id?'active':''}"><span class="nav-icon">${icon}</span>${label}<span>${count}</span></button>`).join('');
- $('#folders').innerHTML=state.folders.map(f=>`<button class="folder-button ${section==='folder'&&filter===f?'active':''}" data-folder="${esc(f)}"><span>▱</span>${esc(f)}<span>${active().filter(n=>n.folder===f).length}</span></button>`).join('');
- const tags=[...new Set(active().flatMap(n=>n.tags))].sort();$('#tags').innerHTML=tags.map(t=>`<button class="tag ${section==='tag'&&filter===t?'active':''}" data-tag="${esc(t)}"># ${esc(t)}</button>`).join('');$('#tag-count').textContent=tags.length;$('#total-notes').textContent=active().length+'개의 노트';
- $('#page-title').innerHTML=esc(title())+'<span class="heading-dot">.</span>';$('#current-section').textContent=title();$('#dashboard').hidden=section!=='all';$('#graph-view').hidden=section!=='graph';$('#notes-grid').hidden=section==='graph';$('.notes-toolbar').hidden=section==='graph';
- let list=state.notes.filter(n=>section==='trash'?n.deleted:!n.deleted).filter(n=>section==='star'?n.star:section==='folder'?n.folder===filter:section==='tag'?n.tags.includes(filter):section==='daily'?/^\d{4}-\d{2}-\d{2}$/.test(n.title):true);
- list.sort((a,b)=>sort==='title'?a.title.localeCompare(b.title):b[sort]-a[sort]);$('#note-count').textContent=list.length+'개의 노트';
- $('#notes-grid').className='notes-grid '+(view==='list'?'list':'');$('#view-grid').classList.toggle('active',view==='grid');$('#view-list').classList.toggle('active',view==='list');
- $('#notes-grid').innerHTML=list.slice(0,shown).map(n=>`<${n.deleted?'div':'button'} class="note-card" ${n.deleted?'':`data-note="${n.id}"`}><div class="card-top"><span class="note-icon">${n.folder==='프로젝트'?'⌘':n.folder==='배움과 영감'?'✧':'▤'}</span><span>${n.star?'★':''}</span></div><h3>${esc(n.title||'제목 없는 노트')}</h3><p>${esc(n.content.slice(0,400).replace(/[#*\[\]>`]/g,'').slice(0,160))}</p><div class="card-tags">${n.tags.slice(0,3).map(t=>`<span># ${esc(t)}</span>`).join('')}</div><div class="card-bottom"><span>▱ ${esc(n.folder||'미분류')}</span><span>${new Date(n.updated).toLocaleDateString('ko-KR',{month:'short',day:'numeric'})}</span></div>${n.deleted?`<div class="trash-actions"><button data-restore="${n.id}">복원</button><button data-purge="${n.id}">영구 삭제</button></div>`:''}</${n.deleted?'div':'button'}>`).join('')+(list.length>shown?`<button class="more" data-more>노트 ${list.length-shown}개 더 보기</button>`:'')||'<div class="empty">아직 노트가 없어요.<br>새로운 생각을 기록해 보세요.</div>';
- if(section==='graph')drawGraph();
-}
-function go(next,value=''){section=next;filter=value;shown=PAGE;document.body.classList.remove('menu-open');render();}
-function drawGraph(){const ns=active();const coords=ns.map((n,i)=>({n,x:500+Math.cos(i/Math.max(ns.length,1)*Math.PI*2)*Math.min(350,100+ns.length*22),y:300+Math.sin(i/Math.max(ns.length,1)*Math.PI*2)*210}));const byTitle=new Map();for(const c of coords)if(!byTitle.has(c.n.title))byTitle.set(c.n.title,c);let svg='';for(const p of coords)for(const name of links(p.n.content)){const q=byTitle.get(name);if(q)svg+=`<line x1="${p.x}" y1="${p.y}" x2="${q.x}" y2="${q.y}"/>`;}
- svg+=coords.map(p=>`<g data-note="${p.n.id}" tabindex="0" role="button" aria-label="${esc(p.n.title)}"><circle cx="${p.x}" cy="${p.y}" r="${10+Math.min(links(p.n.content).length*3,14)}"/><text x="${p.x}" y="${p.y+37}" text-anchor="middle">${esc(p.n.title.slice(0,24))}</text></g>`).join('');$('#graph').innerHTML=svg;}
-// The open note may have been changed or removed by a merge. Typing over a stale copy would undo that.
-function refreshEditor(){if(!$('#editor-dialog').open)return;const n=note();if(!n||n.deleted){$('#editor-dialog').close();return;}if($('#note-content').value!==n.content||$('#note-title').value!==n.title)openNote(current);else updatePreview();}
-function openNote(id){current=id;const n=note();if(!n||n.deleted)return;$('#note-title').value=n.title;$('#note-content').value=n.content;$('#note-tags').value=n.tags.join(', ');$('#note-folder').innerHTML=['',...new Set([...state.folders,n.folder].filter(Boolean))].map(f=>`<option value="${esc(f)}">${esc(f||'미분류')}</option>`).join('');$('#note-folder').value=n.folder;$('#editor-path').textContent=n.folder||'미분류';$('#editor-star').textContent=n.star?'★':'☆';updatePreview();if(!$('#editor-dialog').open)$('#editor-dialog').showModal();}
-function updatePreview(){const n=note();if(!n)return;$('#preview').innerHTML=markdown(n.content);$('#word-count').textContent=n.content.length+'자';$('#outline').innerHTML=[...n.content.matchAll(/^(#{1,6}) (.+)$/gm)].map(m=>`<button data-heading="${n.content.slice(0,m.index).split('\n').length-1}">${esc(m[2])}</button>`).join('')||'<small>제목을 추가해 보세요</small>';const back=active().filter(other=>other.id!==n.id&&links(other.content).includes(n.title));$('#backlink-count').textContent=back.length;$('#backlinks').innerHTML=back.map(other=>`<button data-note="${other.id}">↗ ${esc(other.title)}</button>`).join('')||'<small>아직 연결된 노트가 없어요</small>';}
-function saveEditor(){const n=note();if(!n)return;n.title=$('#note-title').value;n.content=$('#note-content').value;n.folder=$('#note-folder').value;n.tags=[...new Set($('#note-tags').value.split(',').map(t=>t.trim().replace(/^#/, '')).filter(Boolean))];n.updated=Date.now();persist();updatePreview();}
-function createNote(name='제목 없는 노트',content=''){if(!writable())return;const n=make(name,content,section==='folder'?filter:'');n.created=n.updated=Date.now();state.notes.unshift(n);persist();render();openNote(n.id);$('#note-title').focus();if(name==='제목 없는 노트')$('#note-title').select();}
-function daily(){const date=localDay();const found=active().find(n=>n.title===date);if(found)openNote(found.id);else createNote(date,`# ${date}\n\n## 오늘의 기록\n\n\n## 할 일\n- [ ] \n\n## 감사한 일\n`);}
-async function ask(label,value=''){const dialog=$('#prompt-dialog');$('#prompt-title').textContent=label;$('#prompt-input').value=value;dialog.returnValue='cancel';dialog.showModal();$('#prompt-input').select();$('#prompt-input').focus();return new Promise(resolve=>dialog.addEventListener('close',()=>resolve(dialog.returnValue==='ok'?$('#prompt-input').value.trim():null),{once:true}));}
-function download(name,data,type){const url=URL.createObjectURL(new Blob([data],{type}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
-function search(){const q=$('#global-search').value.trim().toLowerCase();const cmds=[['새 노트','new'],['오늘의 노트','daily'],['그래프 뷰','graph'],['설정 및 백업','settings']];$('#search-results').innerHTML=q.startsWith('>')?cmds.filter(([name])=>name.includes(q.slice(1).trim())).map(([name,id])=>`<button class="search-result" data-command="${id}">⌘ ${name}</button>`).join(''):active().filter(n=>(n.title+' '+n.content+' '+n.tags.join(' ')).toLowerCase().includes(q)).slice(0,40).map(n=>`<button class="search-result" data-search-note="${n.id}"><b>${esc(n.title)}</b><small>${esc(n.content.slice(0,100))}</small></button>`).join('')||'<div class="empty">검색 결과가 없어요.</div>';}
-function showSearch(){if(!$('#search-dialog').open)$('#search-dialog').showModal();$('#global-search').value='';search();$('#global-search').focus();}
-function theme(){document.body.classList.toggle('dark');try{localStorage.setItem('folio-theme',document.body.classList.contains('dark')?'dark':'light');}catch{}}
-try{document.body.classList.toggle('dark',localStorage.getItem('folio-theme')==='dark');}catch{}
-const actions={'new-note':()=>createNote(),'daily-cta':daily,'search-launch':showSearch,'command-button':()=>{showSearch();$('#global-search').value='>';search();},'close-search':()=>$('#search-dialog').close(),'close-editor':()=>$('#editor-dialog').close(),'editor-close-x':()=>$('#editor-dialog').close(),'settings':()=>$('#settings-dialog').showModal(),'vault':()=>$('#settings-dialog').showModal(),'theme-toggle':theme,'settings-theme':theme,'mobile-menu':()=>document.body.classList.toggle('menu-open'),'view-grid':()=>{view='grid';render();},'view-list':()=>{view='list';render();},'add-folder':async()=>{if(!writable())return;const name=await ask('새 폴더 이름');if(name&&!state.folders.includes(name)){state.folders.push(name);persist();go('folder',name);}},'editor-star':()=>{note().star=!note().star;persist();$('#editor-star').textContent=note().star?'★':'☆';render();},'delete-note':()=>{note().deleted=true;persist();$('#editor-dialog').close();render();toast('휴지통으로 이동했습니다. 복원할 수 있습니다.');},'export-note':()=>download((note().title.replace(/[\\/:*?"<>|]/g,'_')||'note')+'.md',note().content,'text/markdown'),'export-vault':()=>writable()&&download('folio-backup-'+localDay()+'.json',JSON.stringify(state,null,2),'application/json'),'import-vault':()=>writable()&&$('#file-input').click()};
-for(const [id,fn]of Object.entries(actions))listen($('#'+id),'click',fn);
-listen(document,'click',async e=>{const el=e.target.closest('button,[data-note]');if(!el)return;const d=el.dataset;if(d.section)go(d.section);if(d.folder!==undefined)go('folder',d.folder);if(d.tag)go('tag',d.tag);if(d.note)openNote(d.note);if(d.searchNote){$('#search-dialog').close();openNote(d.searchNote);}if(d.close)$('#'+d.close).close(d.close==='prompt-dialog'?'cancel':undefined);if(d.more!==undefined){shown+=PAGE*5;render();}if(d.sort){sort=d.sort;shown=PAGE;$$('[data-sort]').forEach(b=>b.classList.toggle('selected',b===el));render();}if(d.mode){$('.writing-area').dataset.mode=d.mode;$$('[data-mode]').filter(b=>b.tagName==='BUTTON').forEach(b=>b.classList.toggle('active',b===el));}if(d.restore){state.notes.find(n=>n.id===d.restore).deleted=false;persist();render();}if(d.purge){if(await ask('영구 삭제하려면 “삭제”를 입력하세요')==='삭제'){state.notes=state.notes.filter(n=>n.id!==d.purge);persist();render();}}if(d.link){const name=d.link;const found=active().find(n=>n.title===name);if(found)openNote(found.id);else createNote(name);}if(d.heading)$('#heading-'+d.heading)?.scrollIntoView({behavior:'smooth'});if(d.command){$('#search-dialog').close();if(d.command==='new')createNote();if(d.command==='daily')daily();if(d.command==='graph')go('graph');if(d.command==='settings')$('#settings-dialog').showModal();}if(d.format){const t=$('#note-content'),a=t.selectionStart,b=t.selectionEnd,s=t.value.slice(a,b);const formats={bold:`**${s||'굵은 글씨'}**`,italic:`*${s||'기울임'}*`,heading:`\n## ${s||'제목'}`,link:`[[${s||'노트 제목'}]]`,task:`\n- [ ] ${s}`,code:'\n```\n'+s+'\n```\n',quote:`\n> ${s}`};t.setRangeText(formats[d.format],a,b,'end');saveEditor();t.focus();}});
-// The list behind the modal editor is only rebuilt once editing is done.
-listen($('#editor-dialog'),'close',()=>render());
-listen($('#preview'),'change',e=>{if(e.target.dataset.task!==undefined){const lines=$('#note-content').value.split('\n');const i=Number(e.target.dataset.task);lines[i]=lines[i].replace(/\[[ xX]\]/,e.target.checked?'[x]':'[ ]');$('#note-content').value=lines.join('\n');saveEditor();}});
-['note-title','note-content','note-tags','note-folder'].forEach(id=>listen($('#'+id),'input',saveEditor));listen($('#global-search'),'input',search);listen($('#global-search'),'keydown',e=>{if(e.key==='Enter'&&!e.isComposing)$('#search-results button')?.click();});listen($('#graph'),'keydown',e=>{if(e.key==='Enter'&&e.target.dataset.note)openNote(e.target.dataset.note);});
-listen(document,'keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.code==='KeyK'){e.preventDefault();showSearch();}if((e.metaKey||e.ctrlKey)&&e.code==='KeyS'){e.preventDefault();flushVault().catch(()=>{});}if(e.altKey&&!e.metaKey&&!e.ctrlKey&&e.code==='KeyN'){e.preventDefault();createNote();}});
-listen($('#file-input'),'change',async e=>{let imported=0;try{const additions=[],folders=new Set(state.folders);for(const file of e.target.files){const json=/\.json$/i.test(file.name);if(file.size>(json?200:10)*1024*1024)throw Error(json?'JSON 백업은 200MB 이하로 가져와 주세요.':'파일은 10MB 이하로 가져와 주세요.');const text=decodeText(await file.arrayBuffer());if(json){const data=validateVault(JSON.parse(text));data.folders.forEach(f=>folders.add(f));for(const n of data.notes)additions.push({...n,id:crypto.randomUUID()});}else if(/\.(md|markdown|txt)$/i.test(file.name)){const n=make(file.name.replace(/\.[^.]+$/,'').normalize('NFC'),text,'');n.created=n.updated=Date.now();additions.push(n);}else throw Error('지원하지 않는 파일 형식입니다.');}state.notes.push(...additions);state.folders=[...folders];imported=additions.length;if(persist()){await flushVault();toast(imported+'개의 노트를 가져왔습니다.');}render();}catch(error){toast(error.message);}e.target.value='';});
-listen(window,'storage',e=>{if(e.key===KEY&&!desktop)toast('다른 창에서 변경되었습니다. 여기서 편집하면 두 창의 내용을 합칩니다.');});
+import { planConversion } from './shared/convert.js';
+import { invalidTitle } from './shared/names.js';
+import { webBridge } from './web-bridge.js';
+import { welcome } from './welcome.js';
 
-// Save view state before a page reload or a main-process restart.
-const rememberUI=()=>sessionStorage.setItem('folio-ui',JSON.stringify({section,filter,sort,view,current,editorOpen:$('#editor-dialog').open,mode:$('.writing-area').dataset.mode,scroll:$('#note-content').scrollTop,start:$('#note-content').selectionStart,end:$('#note-content').selectionEnd,focus:document.activeElement?.id}));
-listen(window,'beforeunload',e=>{rememberUI();if(loadFailed||!hasUnsaved())return;flushVault().catch(()=>{});if(!desktop&&hasUnsaved())e.preventDefault();});
-let restored=import.meta.hot?.data.ui;
-if(!restored){try{restored=JSON.parse(sessionStorage.getItem('folio-ui'));}catch{}}
-if(restored){({section,filter,sort,view}=restored);}
+const $ = selector => document.querySelector(selector), $$ = selector => [...document.querySelectorAll(selector)];
+const listen = (target, name, handler) => (typeof target === 'string' ? $(target) : target).addEventListener(name, handler);
+const remember = (key, value) => { try { localStorage.setItem(key, value); } catch { /* Only a preference. */ } };
+const desktop = Boolean(window.folioDesktop);
+const bridge = window.folioDesktop ?? webBridge(localStorage, window, welcome);
+const UNTITLED = '제목 없는 노트';
+const PAGE = 120; // Cards drawn at once
+
+const journalKey = root => 'folio-journal-v3:' + root;
+const journal = {
+  read(root) { try { return JSON.parse(localStorage.getItem(journalKey(root))) ?? []; } catch { return []; } },
+  write(root, entries) { localStorage.setItem(journalKey(root), JSON.stringify(entries)); } /* Throws when full; the store then says so if the file cannot be written either. */,
+  clear(root) { localStorage.removeItem(journalKey(root)); },
+};
+
+let section = 'all', filter = '', sort = 'updated', view = 'grid', shown = PAGE, currentId = null, ready = false;
+let index = buildIndex([]);
+const store = new NoteStore(bridge, {
+  text(note, text) { if (note.id === currentId && $('#editor-dialog').open) showExternal(note, text); else refreshSoon(); },
+  list() { index = buildIndex(active()); if ($('#editor-dialog').open) { refreshSide(); showPlace(); } else render(); },
+  status(kind, error) { $('#save-status').textContent = { saving: '저장 중…', saved: '저장됨', error: '저장 실패' }[kind]; $('#save-status').title = error?.message ?? ''; if (kind === 'error') toast('저장하지 못했습니다. 잠시 후 다시 시도합니다. ' + message(error)); },
+  notice: text => toast(text, 7000),
+}, { journal });
+/** Cards, search and backlinks also show text that another program changed. */
+let refreshTimer;
+const refreshSoon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => { index = buildIndex(active()); if ($('#editor-dialog').open) refreshSide(); else render(); }, 200); };
+const active = () => store.notes.filter(note => !note.deleted);
+const current = () => store.notes.find(note => note.id === currentId && !note.deleted);
+const lookup = target => resolve(index, target, current()).note;
+const message = error => String(error?.message ?? error).replace(/Error invoking remote method '[^']+': (Error: )?/, '');
+
+// A popover shares the top layer with modal dialogs, so messages stay visible above the editor.
+function toast(text, time = 3500) { const el = $('#toast'); el.textContent = text; if (el.matches(':popover-open')) el.hidePopover(); el.showPopover(); clearTimeout(toast.timer); toast.timer = setTimeout(() => el.hidePopover(), time); }
+const attempt = async work => { try { return await work(); } catch (error) { toast(message(error)); return undefined; } };
+
+// ── List ───────────────────────────────────────────────────────────────────
+const sectionTitle = () => ({ all: '모든 노트', star: '즐겨찾기', daily: '일일 노트', graph: '그래프 뷰', trash: '휴지통', folder: filter, tag: '# ' + filter })[section];
+function render() {
+  index = buildIndex(active());
+  const notes = active(), trash = store.notes.filter(note => note.deleted);
+  const nav = [['all', '▤', '모든 노트', notes.length], ['star', '☆', '즐겨찾기', notes.filter(note => note.star).length], ['daily', '▦', '일일 노트', ''], ['graph', '♧', '그래프 뷰', ''], ['trash', '♲', '휴지통', trash.length]];
+  $('#navigation').innerHTML = nav.map(([id, icon, label, count]) => `<button data-section="${id}" class="${section === id ? 'active' : ''}"><span class="nav-icon">${icon}</span>${label}<span>${count}</span></button>`).join('');
+  $('#folders').innerHTML = folderTree(store, notes).map(f => `<button class="folder-button ${section === 'folder' && filter === f.path ? 'active' : ''}" data-folder="${esc(f.path)}" title="${esc(f.path)}" style="padding-left:${12 + f.depth * 14}px"><span>▱</span><b>${esc(f.name)}</b><span>${f.count}</span></button>`).join('');
+  const tags = [...new Map(notes.flatMap(note => info(note).tags.map(tag => [norm(tag), tag]))).values()].sort((a, b) => a.localeCompare(b, 'ko'));
+  $('#tags').innerHTML = tags.map(tag => `<button class="tag ${section === 'tag' && norm(filter) === norm(tag) ? 'active' : ''}" data-tag="${esc(tag)}"># ${esc(tag)}</button>`).join('');
+  $('#tag-count').textContent = tags.length; $('#total-notes').textContent = notes.length + '개의 노트';
+  $('#page-title').innerHTML = esc(sectionTitle()) + '<span class="heading-dot">.</span>'; $('#current-section').textContent = sectionTitle();
+  $('#dashboard').hidden = section !== 'all'; $('#graph-view').hidden = section !== 'graph'; $('#notes-grid').hidden = $('.notes-toolbar').hidden = section === 'graph';
+  const list = (section === 'trash' ? trash : notes).filter(note => ({ star: () => note.star, folder: () => inFolder(note, filter), tag: () => hasTag(note, filter), daily: () => /^\d{4}-\d{2}-\d{2}$/.test(note.title) })[section]?.() ?? true);
+  list.sort((a, b) => sort === 'title' ? a.title.localeCompare(b.title, 'ko') : b[sort] - a[sort]);
+  $('#note-count').textContent = list.length + '개의 노트';
+  $('#notes-grid').className = 'notes-grid ' + (view === 'list' ? 'list' : ''); $('#view-grid').classList.toggle('active', view === 'grid'); $('#view-list').classList.toggle('active', view === 'list');
+  $('#notes-grid').innerHTML = list.slice(0, shown).map(card).join('') + (list.length > shown ? `<button class="more" data-more>노트 ${list.length - shown}개 더 보기</button>` : '') || `<div class="empty">${ready ? '아직 노트가 없어요.<br>새로운 생각을 기록해 보세요.' : ''}</div>`;
+  if (section === 'graph') drawGraph();
+}
+function card(note) {
+  const tag = note.deleted ? 'div' : 'button', parsed = info(note);
+  return `<${tag} class="note-card" ${note.deleted ? '' : `data-note="${note.id}"`}><div class="card-top"><span class="note-icon">▤</span><span>${note.star ? '★' : ''}</span></div><h3>${esc(note.title)}</h3><p>${esc(note.readonly || parsed.text.slice(0, 400).replace(/[#*\[\]>`]/g, '').slice(0, 160))}</p><div class="card-tags">${parsed.tags.slice(0, 3).map(item => `<span># ${esc(item)}</span>`).join('')}</div><div class="card-bottom"><span>▱ ${esc(note.folder || '미분류')}</span><span>${new Date(note.updated).toLocaleDateString('ko-KR', { month: 'short', day: 'numeric' })}</span></div>${note.deleted ? `<div class="trash-actions"><button data-restore="${note.id}">복원</button><button data-purge="${note.id}">영구 삭제</button></div>` : ''}</${tag}>`;
+}
+function go(next, value = '') { section = next; filter = value; shown = PAGE; document.body.classList.remove('menu-open'); render(); }
+function drawGraph() {
+  // Thousands of dots are neither readable nor fast, so show the best connected notes.
+  const LIMIT = 400, all = active(), edges = [], degree = new Map();
+  for (const from of all) for (const to of new Set(info(from).links.map(link => resolve(index, link.target, from).note))) if (to && to !== from) { edges.push([from, to]); for (const note of [from, to]) degree.set(note, (degree.get(note) ?? 0) + 1); }
+  const notes = all.length > LIMIT ? [...all].sort((a, b) => (degree.get(b) ?? 0) - (degree.get(a) ?? 0)).slice(0, LIMIT) : all;
+  $('#graph-note').textContent = all.length > LIMIT ? `노트 ${all.length}개 중 연결이 많은 ${LIMIT}개를 표시합니다` : '노트를 선택하면 열립니다';
+  const place = new Map(notes.map((note, i) => { const angle = i / Math.max(notes.length, 1) * Math.PI * 2; return [note, { x: 500 + Math.cos(angle) * Math.min(350, 100 + notes.length * 22), y: 300 + Math.sin(angle) * 210 }]; })), names = notes.length <= 60;
+  $('#graph').innerHTML = edges.filter(([a, b]) => place.has(a) && place.has(b)).map(([a, b]) => { const p = place.get(a), q = place.get(b); return `<line x1="${p.x}" y1="${p.y}" x2="${q.x}" y2="${q.y}"/>`; }).join('')
+    + notes.map(note => { const p = place.get(note); return `<g data-note="${note.id}" tabindex="0" role="button" aria-label="${esc(note.title)}"><title>${esc(note.title)}</title><circle cx="${p.x}" cy="${p.y}" r="${names ? 10 + Math.min((degree.get(note) ?? 0) * 2, 14) : 4}"/>${names ? `<text x="${p.x}" y="${p.y + 37}" text-anchor="middle">${esc(note.title.slice(0, 24))}</text>` : ''}</g>`; }).join('');
+}
+
+// ── Editor ─────────────────────────────────────────────────────────────────
+const editor = createEditor($('#note-content'), {
+  onChange(text) { const note = current(); if (!note) return; store.edit(note, text); schedulePreview(); },
+  onOpenLink: target => openLink(target),
+  suggest(query) {
+    const same = title => (index.titles.get(norm(title))?.length ?? 0) > 1;
+    return searchNotes(active().filter(note => note.id !== currentId && linkable(note.title)), query, 8).filter(hit => !query.trim() || hit.score >= 500 || hit.score === 50).map(({ note }) => same(note.title) && note.folder ? `${note.folder}/${note.title}` : note.title);
+  },
+});
+const trail = { back: [], forward: [] };
+const mode = () => $('.writing-area').dataset.mode;
+let previewTimer, drawTime = 0;
+/** The longer the preview, outline and tags take to draw, the longer the pause in typing it waits for. */
+function schedulePreview() { clearTimeout(previewTimer); previewTimer = setTimeout(updatePreview, drawTime < 20 ? 30 : Math.min(300 + drawTime * 3, 5000)); }
+function updatePreview() {
+  clearTimeout(previewTimer);
+  const note = current(); if (!note) return;
+  const start = performance.now(); requestAnimationFrame(() => setTimeout(() => { drawTime = performance.now() - start; }));
+  if (mode() !== 'edit') $('#preview').innerHTML = markdown(note.content, { lookup });
+  $('#word-count').textContent = note.content.length + '자';
+  $('#outline').innerHTML = info(note).headings.map(h => `<button data-heading="${h.line}" style="padding-left:${11 + (h.level - 1) * 8}px">${esc(h.text)}</button>`).join('') || '<small>제목을 추가해 보세요</small>';
+  $('#note-tags').innerHTML = info(note).tags.map(tag => `<button class="tag" data-tag="${esc(tag)}"># ${esc(tag)}</button>`).join('') || '<small>본문에 #태그를 쓰면 여기에 모입니다</small>';
+}
+function refreshSide() {
+  const note = current(); if (!note) return;
+  const back = backlinks(index, active(), note);
+  $('#backlink-count').textContent = back.length;
+  $('#backlinks').innerHTML = back.slice(0, 200).map(other => `<button data-note="${other.id}">↗ ${esc(other.title)}</button>`).join('') || '<small>아직 연결된 노트가 없어요</small>';
+}
+function showPlace() {
+  const note = current(); if (!note) return;
+  if (document.activeElement !== $('#note-title')) $('#note-title').value = note.title;
+  $('#note-folder').innerHTML = ['', ...folderTree(store, active()).map(f => f.path)].map(f => `<option value="${esc(f)}">${esc(f || '미분류')}</option>`).join(''); $('#note-folder').value = note.folder;
+  $('#editor-path').textContent = note.folder || '미분류'; $('#editor-star').textContent = note.star ? '★' : '☆';
+}
+let lockTimer;
+/** One note is edited in one app at a time; see docs/obsidian-coexistence.md. */
+function updateLock() {
+  clearTimeout(lockTimer);
+  const note = current(); if (!note) return;
+  const wait = store.busyFor(note), reason = note.readonly || (wait ? '다른 앱에서 편집 중입니다. 입력이 멈추면 여기서 다시 쓸 수 있습니다.' : '');
+  editor.setReadOnly(Boolean(reason)); $('#note-lock').textContent = reason; $('#note-lock').hidden = !reason;
+  $('#note-title').readOnly = $('#note-folder').disabled = Boolean(reason);
+  if (wait) lockTimer = setTimeout(updateLock, wait + 20);
+}
+function showExternal(note, text) {
+  if (text === null) { currentId = null; $('#editor-dialog').close(); toast(`“${note.title}” 노트가 다른 앱에서 삭제되었습니다.`); return; }
+  editor.external(text); showPlace(); schedulePreview(); updateLock();
+}
+async function openNote(id, { heading = '', step = null, from, to } = {}) {
+  const note = store.notes.find(item => item.id === id); if (!note || note.deleted) return;
+  const dialog = $('#editor-dialog'), previous = dialog.open ? currentId : null;
+  if (previous && previous !== id) { await commitTitle(); if (!step) { trail.back.push(previous); trail.forward.length = 0; } }
+  if (previous !== id) {
+    currentId = id; editor.show(note.content, { from, to }); index = buildIndex(active());
+    $('#note-title').value = note.title; showPlace(); updatePreview(); refreshSide(); updateLock();
+    if (!dialog.open) dialog.showModal();
+    $('#preview').scrollTop = 0;
+  }
+  $('#nav-back').disabled = !trail.back.length; $('#nav-forward').disabled = !trail.forward.length;
+  if (heading) { const hit = info(note).headings.find(h => norm(h.text) === norm(heading)); if (hit) showLine(hit.line); else toast(`“${heading}” 제목을 찾지 못했습니다.`); }
+  else if (mode() !== 'preview' && !note.readonly) editor.view.focus();
+}
+async function navigate(from, to) { while (trail[from].length) { const id = trail[from].pop(); if (!store.notes.some(note => note.id === id && !note.deleted)) continue; trail[to].push(currentId); await openNote(id, { step: from }); return; } }
+async function openLink(target) {
+  const from = current(), hit = resolve(index, target, from);
+  if (hit.note) return openNote(hit.note.id, { heading: hit.heading });
+  if (!hit.title) return;
+  if (store.notes.some(note => note.deleted && norm(note.title) === norm(hit.title))) return toast(`“${hit.title}” 노트는 휴지통에 있습니다. 복원한 뒤 다시 시도하세요.`);
+  const path = target.split('#')[0].trim(), folder = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : from?.folder ?? '';
+  await createNote(hit.title, '', folder);
+}
+function showLine(line) { if (mode() !== 'edit') $('#heading-' + line)?.scrollIntoView({ behavior: 'smooth' }); if (mode() !== 'preview') editor.showLine(line); }
+/** Runs when a title is finished, not on every key: the file is renamed once and links follow. */
+async function commitTitle() {
+  const note = current(), title = $('#note-title').value.trim().normalize('NFC');
+  if (!note || title === note.title) return;
+  if (!title) { $('#note-title').value = note.title; return; }
+  const old = note.title;
+  if (await attempt(async () => { await store.move(note, { title }); return true; }) !== true) { if (note.id === currentId) $('#note-title').value = note.title; return; }
+  const changed = renameLinks(active(), note, old);
+  if (changed.length && !linkable(title)) toast('제목에 [ ] | # ^ 문자가 있어 다른 노트의 링크를 바꾸지 않았습니다.');
+  else if (changed.length && active().some(other => other !== note && norm(other.title) === norm(title))) toast('같은 제목의 노트가 있어 다른 노트의 링크를 바꾸지 않았습니다.');
+  else if (changed.length) {
+    for (const item of changed) { if (item.note.id === currentId) editor.rewrite(item.content, 'rename'); else store.edit(item.note, item.content); }
+    toast(`노트 ${changed.length}개의 링크를 새 제목으로 바꿨습니다.`);
+  }
+  index = buildIndex(active()); updatePreview(); refreshSide();
+}
+async function createNote(name = UNTITLED, content = '', folder = section === 'folder' ? filter : '') {
+  if (!ready) return undefined;
+  const note = await attempt(() => store.create(folder, name, content)); if (!note) return undefined;
+  if (mode() === 'preview') setMode('split', false);
+  await openNote(note.id, { from: content.length });
+  if (name === UNTITLED) $('#note-title').select();
+  return note;
+}
+async function daily() {
+  const date = localDay(), found = active().find(note => note.title === date); if (found) return openNote(found.id);
+  const template = dailyTemplate(active());
+  return createNote(date, template ? expandTemplate(template.content, date) : `# ${date}\n\n## 오늘의 기록\n\n\n## 할 일\n- [ ] \n\n## 감사한 일\n`, '');
+}
+async function insertTemplate(id) {
+  const template = store.notes.find(note => note.id === id); if (!template) return;
+  if (!$('#editor-dialog').open && !await createNote()) return;
+  const text = expandTemplate(template.content, current().title);
+  // Properties only work at the very top of a note.
+  const at = frontmatter(text).length && !frontmatter(editor.text).length ? 0 : editor.selection.from;
+  if (mode() === 'preview') setMode('split');
+  editor.replace(at, at, text, 'template', [at + text.length, at + text.length]);
+}
+function setMode(next, keep = true) {
+  if (!['edit', 'split', 'preview'].includes(next)) next = 'split';
+  $('.writing-area').dataset.mode = next; $$('#editor-modes button').forEach(button => button.classList.toggle('active', button.dataset.mode === next));
+  if (keep) remember('folio-mode', next);
+  updatePreview(); editor.view.requestMeasure();
+}
+
+// ── Dialogs, search and commands ───────────────────────────────────────────
+async function ask(label, value = '') {
+  const dialog = $('#prompt-dialog'); $('#prompt-title').textContent = label; $('#prompt-input').value = value; dialog.returnValue = 'cancel'; dialog.showModal(); $('#prompt-input').select(); $('#prompt-input').focus();
+  return new Promise(done => dialog.addEventListener('close', () => done(dialog.returnValue === 'ok' ? $('#prompt-input').value.trim() : null), { once: true }));
+}
+function download(name, data, type) { const url = URL.createObjectURL(new Blob([data], { type })), link = document.createElement('a'); link.href = url; link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
+let picking = 'note';
+const commands = [['새 노트', 'new', '⌘N'], ['오늘의 노트', 'daily', ''], ['템플릿 삽입', 'template', ''], ['그래프 뷰', 'graph', '⌘G'], ['편집·읽기 전환', 'mode', '⌘E'], ['테마 변경', 'theme', ''], ...(desktop ? [['다른 폴더 열기', 'vaults', '']] : []), ['설정', 'settings', '⌘,']];
+const run = id => ({ new: () => createNote(), daily, template: () => showSearch('', 'template'), graph: () => { $('#editor-dialog').close(); go('graph'); }, mode: toggleMode, theme, vaults: showVaults, settings: () => $('#settings-dialog').showModal() })[id]?.();
+const toggleMode = () => { if ($('#editor-dialog').open) setMode(mode() === 'preview' ? 'edit' : 'preview'); };
+function theme() { document.body.classList.toggle('dark'); remember('folio-theme', document.body.classList.contains('dark') ? 'dark' : 'light'); }
+function search() {
+  const q = $('#global-search').value.trim(), words = norm(q).split(' ').filter(word => word && !word.startsWith('#')).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const mark = text => words.length ? text.split(new RegExp(`(${words.join('|')})`, 'i')).map((part, i) => i % 2 ? `<mark>${esc(part)}</mark>` : esc(part)).join('') : esc(text);
+  const row = (attrs, name, detail = '', side = '') => `<button class="search-result" ${attrs}><b>${name}</b>${side ? `<span>${side}</span>` : ''}${detail ? `<small>${detail}</small>` : ''}</button>`;
+  let html = '';
+  if (picking === 'note' && q.startsWith('>')) html = commands.filter(([name]) => norm(name).includes(norm(q.slice(1)))).map(([name, id, key]) => row(`data-command="${id}"`, name, '', key)).join('');
+  else {
+    const pool = picking === 'template' ? templates(active()) : active();
+    html = searchNotes(pool, q).map(({ note, at }) => row(picking === 'template' ? `data-template="${note.id}"` : `data-search-note="${note.id}"`, mark(note.title), mark(snippet(note, at)), esc(note.folder))).join('');
+    if (picking === 'template' && !pool.length) html = '<div class="empty">Templates 또는 템플릿 폴더에 노트를 만들면<br>여기에서 골라 넣을 수 있어요.</div>';
+    if (picking === 'note' && q && !invalidTitle(q) && !q.startsWith('#') && !index.titles.has(norm(q))) html += row(`data-create="${esc(q)}"`, `＋ “${esc(q)}” 노트 만들기`, '', '⇧↵');
+  }
+  $('#search-results').innerHTML = html || '<div class="empty">검색 결과가 없어요.</div>'; $('#search-results button')?.classList.add('selected');
+}
+function moveSelection(step) { const items = $$('#search-results button'); if (!items.length) return; const at = items.findIndex(item => item.classList.contains('selected')); items[at]?.classList.remove('selected'); const next = items[(at + step + items.length) % items.length]; next.classList.add('selected'); next.scrollIntoView({ block: 'nearest' }); }
+function showSearch(text = '', kind = 'note') { if (!ready) return; picking = kind; index = buildIndex(active()); $('#global-search').placeholder = kind === 'template' ? '템플릿 검색' : '노트 검색 또는 > 명령어 입력'; if (!$('#search-dialog').open) $('#search-dialog').showModal(); $('#global-search').value = text; search(); $('#global-search').focus(); }
+
+// ── Folders on disk ────────────────────────────────────────────────────────
+const shortPath = path => path.replace(/^\/Users\/[^/]+/, '~');
+async function showVaults() {
+  const state = await bridge.info();
+  $('#vault-intro').textContent = state.missing ? `전에 열던 폴더를 찾지 못했습니다: ${shortPath(state.missing)}` : '노트는 고른 폴더에 .md 파일로 저장됩니다. Obsidian과 같은 폴더를 열 수 있습니다.';
+  $('#vault-recent').innerHTML = state.recent.map(root => `<button data-vault="${esc(root)}" class="${ready && root === store.root ? 'selected' : ''}"><b>${esc(root.split('/').at(-1))}</b><small>${esc(shortPath(root))}</small></button>`).join('');
+  $('#vault-convert').hidden = !state.legacy; $('#vault-convert b').textContent = `기존 Folio 노트 ${state.legacy}개 옮기기`;
+  $('#vault-close').hidden = !ready; if (!$('#vault-dialog').open) $('#vault-dialog').showModal();
+}
+/** A reload gives every part of the page a clean start on the new folder. */
+async function switchVault(work) { await attempt(async () => { if (ready) { await commitTitle(); await store.flush(); } const result = await work(); if (!result) return; if (result.target) sessionStorage.setItem('folio-notice', `노트 ${result.notes}개를 새 폴더로 옮겼습니다. ${result.cleaned ? `글자가 깨진 노트 ${result.cleaned}개는 그 글자만 �로 바꾸거나 뺐습니다. ` : ''}기존 파일은 백업으로 그대로 두었습니다.`); sessionStorage.removeItem('folio-ui'); location.reload(); }); }
+async function importFiles(files) {
+  let count = 0;
+  for (const file of files) {
+    if (file.size > 200 * 1024 * 1024) throw new Error('200MB 이하의 파일을 골라 주세요.');
+    const text = decodeText(await file.arrayBuffer());
+    if (/\.json$/i.test(file.name)) { const plan = planConversion(validateVault(JSON.parse(text))); for (const item of plan.files) { const at = item.path.lastIndexOf('/'); await store.create(at < 0 ? '' : item.path.slice(0, at), item.path.slice(at + 1, -3), item.text, item); count++; } }
+    else { await store.create(section === 'folder' ? filter : '', file.name.replace(/\.[^.]+$/, '').normalize('NFC'), text); count++; }
+  }
+  toast(`노트 ${count}개를 추가했습니다.`);
+}
+
+// ── Events ─────────────────────────────────────────────────────────────────
+const actions = {
+  'new-note': () => createNote(), 'daily-cta': daily, 'search-launch': () => showSearch(), 'command-button': () => showSearch('>'), 'close-search': () => $('#search-dialog').close(), 'nav-back': () => navigate('back', 'forward'), 'nav-forward': () => navigate('forward', 'back'), 'editor-close-x': () => $('#editor-dialog').close(),
+  settings: () => $('#settings-dialog').showModal(), vault: () => desktop ? showVaults() : $('#settings-dialog').showModal(), 'theme-toggle': theme, 'settings-theme': theme, 'mobile-menu': () => document.body.classList.toggle('menu-open'), 'view-grid': () => { view = 'grid'; render(); }, 'view-list': () => { view = 'list'; render(); },
+  'add-folder': async () => { if (!ready) return; const name = await ask('새 폴더 이름', section === 'folder' ? filter + '/' : ''); if (!name) return; if (name.split('/').some(invalidTitle)) return toast('폴더 이름에 \\ : * ? " < > | 문자를 쓰거나 점으로 시작할 수 없습니다.'); if (await attempt(async () => { await store.mkdir(name.normalize('NFC')); return true; })) go('folder', name.normalize('NFC')); },
+  'editor-star': () => { const note = current(); void attempt(() => store.star(note)); $('#editor-star').textContent = note.star ? '★' : '☆'; },
+  'delete-note': async () => { const note = current(); if (await attempt(async () => { await store.trash(note); return true; })) { currentId = null; $('#editor-dialog').close(); toast('휴지통으로 이동했습니다. 복원할 수 있습니다.'); } },
+  'export-note': () => download(current().title + '.md', current().content, 'text/markdown;charset=utf-8'), 'import-notes': () => ready && $('#file-input').click(),
+  'show-vault': () => bridge.showVault?.(), 'switch-vault': () => { $('#settings-dialog').close(); void showVaults(); }, 'vault-choose': () => switchVault(() => bridge.choose()), 'vault-convert': () => switchVault(() => bridge.convert()), 'vault-close': () => $('#vault-dialog').close(),
+};
+for (const [id, work] of Object.entries(actions)) listen('#' + id, 'click', work);
+listen(document, 'click', async event => {
+  const el = event.target.closest('button,[data-note]'); if (!el) return;
+  const d = el.dataset;
+  if (d.section) go(d.section);
+  if (d.folder !== undefined) go('folder', d.folder);
+  if (d.tag) { $('#editor-dialog').close(); go('tag', d.tag); }
+  if (d.note) await openNote(d.note);
+  if (d.searchNote) { $('#search-dialog').close(); await openNote(d.searchNote); }
+  if (d.template) { $('#search-dialog').close(); await insertTemplate(d.template); }
+  if (d.create) { $('#search-dialog').close(); await createNote(d.create); }
+  if (d.close) $('#' + d.close).close(d.close === 'prompt-dialog' ? 'cancel' : undefined);
+  if (d.more !== undefined) { shown += PAGE * 5; render(); }
+  if (d.sort) { sort = d.sort; shown = PAGE; $$('[data-sort]').forEach(button => button.classList.toggle('selected', button === el)); render(); }
+  if (d.mode) setMode(d.mode);
+  if (d.link) await openLink(d.link);
+  if (d.heading) showLine(Number(d.heading));
+  if (d.command) { $('#search-dialog').close(); await run(d.command); }
+  if (d.format) format(editor, d.format);
+  if (d.vault) { if (ready && d.vault === store.root) $('#vault-dialog').close(); else await switchVault(() => bridge.use(d.vault)); }
+  if (d.restore) await attempt(() => store.restore(store.notes.find(note => note.id === d.restore)));
+  if (d.purge && await ask('영구 삭제하려면 “삭제”를 입력하세요') === '삭제') await attempt(() => store.purge(store.notes.find(note => note.id === d.purge)));
+});
+listen('#editor-dialog', 'close', async () => { if (current()) await commitTitle(); trail.back.length = trail.forward.length = 0; clearTimeout(lockTimer); if (!$('#editor-dialog').open) render(); });
+// Escape first closes the search bar or suggestions inside the editor, not the whole note.
+listen('#editor-dialog', 'cancel', event => { if ($('#note-content .cm-search, #note-content .cm-tooltip-autocomplete')) event.preventDefault(); });
+listen('#vault-dialog', 'cancel', event => { if (!ready) event.preventDefault(); });
+listen('#note-title', 'change', commitTitle);
+listen('#note-title', 'keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); editor.view.focus(); } });
+listen('#note-folder', 'change', async event => { const note = current(); await attempt(() => store.move(note, { folder: event.target.value })); showPlace(); });
+listen('#preview', 'change', event => {
+  const line = event.target.dataset.task; if (line === undefined) return;
+  if (editor.readOnly) { event.target.checked = !event.target.checked; return; }
+  const at = editor.view.state.doc.line(Number(line) + 1), box = at.text.search(/\[[ xX]\]/);
+  editor.replace(at.from + box, at.from + box + 3, event.target.checked ? '[x]' : '[ ]', 'task');
+});
+// While Hangul is being composed, Enter and arrows belong to the input method.
+const composing = event => event.isComposing || event.keyCode === 229;
+listen('#global-search', 'input', search);
+listen('#global-search', 'keydown', event => {
+  if (composing(event)) return;
+  if (event.key === 'Enter') { event.preventDefault(); (event.shiftKey && $('#search-results [data-create]') || $('#search-results .selected'))?.click(); }
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); moveSelection(event.key === 'ArrowDown' ? 1 : -1); }
+});
+listen('#graph', 'keydown', event => { if (event.key === 'Enter' && event.target.dataset.note) void openNote(event.target.dataset.note); });
+// Physical key codes, so the shortcuts also work with the Korean layout. Capturing runs before the editor's own keys.
+document.addEventListener('keydown', event => {
+  if (composing(event) && !event.metaKey && !event.ctrlKey) return;
+  const mod = event.metaKey || event.ctrlKey, editing = $('#editor-dialog').open && !$$('dialog[open]').some(dialog => dialog.id !== 'editor-dialog');
+  const combo = (mod ? 'mod+' : '') + (event.shiftKey ? 'shift+' : '') + (event.altKey ? 'alt+' : '') + event.code;
+  const inText = { 'mod+KeyB': () => format(editor, 'bold'), 'mod+KeyI': () => format(editor, 'italic'), 'mod+Enter': () => format(editor, 'task') };
+  const inEditor = { 'mod+KeyE': toggleMode, 'mod+alt+ArrowLeft': () => navigate('back', 'forward'), 'mod+alt+ArrowRight': () => navigate('forward', 'back') };
+  const anywhere = { 'mod+KeyK': () => showSearch(), 'mod+KeyO': () => showSearch(), 'mod+shift+KeyF': () => showSearch(), 'mod+KeyP': () => showSearch('>'), 'mod+KeyN': () => run('new'), 'alt+KeyN': () => run('new'), 'mod+KeyG': () => run('graph'), 'mod+Comma': () => $('#settings-dialog').open || run('settings'), 'mod+KeyS': () => attempt(async () => { await commitTitle(); await store.flush(); }) };
+  const action = (editing && editor.view.hasFocus && inText[combo]) || (editing && inEditor[combo]) || (ready && !$('#prompt-dialog').open && anywhere[combo]);
+  if (!action) return;
+  event.preventDefault(); event.stopPropagation(); if (['mod+KeyN', 'alt+KeyN', 'mod+KeyG'].includes(combo)) $('#search-dialog').close(); void action();
+}, true);
+listen('#file-input', 'change', async event => { const files = [...event.target.files]; event.target.value = ''; $('#settings-dialog').close(); await attempt(() => importFiles(files)); });
+// Like Obsidian, save when the window loses focus, and look for changes when it comes back.
+listen(window, 'blur', () => { if (ready) store.flush().catch(() => {}); });
+listen(window, 'focus', () => { if (ready) bridge.refresh().catch(() => {}); });
+listen(window, 'beforeunload', () => {
+  const note = $('#editor-dialog').open ? current() : null;
+  sessionStorage.setItem('folio-ui', JSON.stringify({ section, filter, sort, view, open: note?.path, mode: mode(), ...editor.selection }));
+  if (ready && store.hasUnsaved()) { store.writeJournal(); store.flush().catch(() => {}); }
+});
+const removeCloseListener = window.folioDesktop?.onCloseRequested(async () => { try { if (ready) { await commitTitle(); await store.flush(); } bridge.readyToClose(); } catch (error) { bridge.cancelClose(message(error)); } });
+if (import.meta.hot) import.meta.hot.dispose(() => removeCloseListener?.());
+
+// ── Start ──────────────────────────────────────────────────────────────────
+try { document.body.classList.toggle('dark', localStorage.getItem('folio-theme') === 'dark'); setMode(localStorage.getItem('folio-mode'), false); } catch { /* Defaults. */ }
+let saved = null; try { saved = JSON.parse(sessionStorage.getItem('folio-ui')); } catch { /* First start. */ }
+if (saved) ({ section, filter, sort, view } = saved);
+$$('[data-sort]').forEach(button => button.classList.toggle('selected', button.dataset.sort === sort));
+document.body.classList.toggle('desktop', desktop);
 render();
-if(restored?.editorOpen&&state.notes.some(n=>n.id===restored.current&&!n.deleted)){
-  openNote(restored.current);
-  $('.writing-area').dataset.mode=restored.mode||'split';
-  $$('#editor-modes button').forEach(b=>b.classList.toggle('active',b.dataset.mode===$('.writing-area').dataset.mode));
-  $('#note-content').setSelectionRange(restored.start||0,restored.end||0);$('#note-content').scrollTop=restored.scroll||0;
-  if(restored.focus)document.getElementById(restored.focus)?.focus({preventScroll:true});
-}
-$$('[data-sort]').forEach(b=>b.classList.toggle('selected',b.dataset.sort===sort));
-if(loadFailed)toast(loadError);
-if(recovered)toast(`저장이 끝나지 않았던 노트 ${recovered}개를 복구했습니다.`);
-if(desktop){
-  document.body.classList.add('desktop');
-  $('.local-badge').textContent=import.meta.hot?'Desktop · HMR':'Desktop · 로컬 파일';
-  $('.editor-footer > span:last-child').textContent='변경 사항은 이 컴퓨터의 보관함에 자동 저장됩니다';
-  $('#settings-dialog > p').textContent='노트는 이 컴퓨터의 보관함 파일에 저장됩니다.';
-  if(!$('#desktop-storage'))$('#settings-dialog').insertAdjacentHTML('beforeend','<div id="desktop-storage" class="setting-row"><div><b>데스크톱 보관함</b><p>Backups 폴더에 날짜별 백업을 14개까지 보관합니다.</p><p id="vault-path" style="overflow-wrap:anywhere"></p></div><button id="show-vault">폴더 보기 ↗</button></div>');
-  $('#desktop-storage').hidden=false;$('#vault-path').textContent=vaultPath;
-  $('.settings-note').textContent='Folio Desktop · 웹과 같은 화면, 내 컴퓨터의 파일 저장소';
-  listen($('#show-vault'),'click',showVault);
-}
-if('serviceWorker'in navigator){
-  if(import.meta.hot||desktop){navigator.serviceWorker.getRegistrations().then(registrations=>{for(const registration of registrations)if(registration.active?.scriptURL.endsWith('/sw.js'))registration.unregister();}).catch(()=>{});}
-  else navigator.serviceWorker.register('./sw.js').catch(()=>{});
-}
-if(import.meta.hot){
-  import.meta.hot.accept();
-  import.meta.hot.dispose(data=>{
-    rememberUI();data.ui=JSON.parse(sessionStorage.getItem('folio-ui'));events.abort();clearTimeout(toast.timer);
-    data.uiState=state;
-  });
+try {
+  if (!(await bridge.info()).vault) await showVaults();
+  else {
+    const recovered = await store.load(); ready = true;
+    $('#vault b').textContent = store.name; $('#vault-path').textContent = desktop ? shortPath(store.root) : '이 브라우저의 저장 공간';
+    render();
+    const notice = sessionStorage.getItem('folio-notice'); sessionStorage.removeItem('folio-notice');
+    if (recovered) toast(`저장이 끝나지 않았던 노트 ${recovered}개를 복구했습니다.`); else if (notice) toast(notice, 7000);
+    const open = saved?.open && store.byPath(saved.open); if (open) { setMode(saved.mode, false); await openNote(open.id, saved); }
+  }
+} catch (error) { ready = false; toast('노트를 불러오지 못했습니다. ' + message(error), 10_000); if (desktop) await showVaults(); }
+if ('serviceWorker' in navigator) {
+  if (import.meta.hot || desktop) navigator.serviceWorker.getRegistrations().then(list => { for (const item of list) if (item.active?.scriptURL.endsWith('/sw.js')) void item.unregister(); }).catch(() => {});
+  else navigator.serviceWorker.register('./sw.js').catch(() => {});
 }

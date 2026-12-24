@@ -1,9 +1,22 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('folioDesktop', {
-  loadVault: () => ipcRenderer.invoke('folio:load'),
-  savePatch: (patch, revision) => ipcRenderer.invoke('folio:save-patch', patch, revision),
+  info: () => ipcRenderer.invoke('folio:info'),
+  choose: () => ipcRenderer.invoke('folio:choose'),
+  use: root => ipcRenderer.invoke('folio:use', root),
+  convert: () => ipcRenderer.invoke('folio:convert'),
+  open: () => ipcRenderer.invoke('folio:open'),
+  save: (path, text, baseHash) => ipcRenderer.invoke('folio:save', path, text, baseHash),
+  create: (folder, title, text, dates) => ipcRenderer.invoke('folio:create', folder, title, text, dates),
+  move: (path, folder, title) => ipcRenderer.invoke('folio:move', path, folder, title),
+  mkdir: folder => ipcRenderer.invoke('folio:mkdir', folder),
+  trash: (path, baseHash) => ipcRenderer.invoke('folio:trash', path, baseHash),
+  restore: id => ipcRenderer.invoke('folio:restore', id),
+  purge: id => ipcRenderer.invoke('folio:purge', id),
+  setStarred: paths => ipcRenderer.invoke('folio:setStarred', paths),
+  refresh: () => ipcRenderer.invoke('folio:refresh'),
   showVault: () => ipcRenderer.invoke('folio:show-vault'),
+  onChange: callback => { ipcRenderer.on('folio:change', (_event, change) => callback(change)); },
   readyToClose: () => ipcRenderer.send('folio:ready-to-close'),
   cancelClose: message => ipcRenderer.send('folio:cancel-close', message),
   onCloseRequested: callback => {

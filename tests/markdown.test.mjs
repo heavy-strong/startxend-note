@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { markdown } from '../markdown.js';
+const has = (source, ...parts) => { const html = markdown(source); for (const part of parts) assert.ok(html.includes(part), `${part}\nnot in\n${html}`); return html; };
+
+test('scripts, handlers and unsafe links stay inert', () => {
+  const attacks = ['<script>alert(1)</script>', '<img src=x onerror=alert(1)>', '[x](javascript:alert(1))', '[x](file:///etc/passwd)', '[x](data:text/html,1)', '[[" onclick="alert(1)]]', '[["><img src=x>|"><img src=x>]]', '![["><img src=x>.png]]', '![a"><img src=x>](https://e.x/"><img>)', '> [!note"onclick=] <img src=x>', '> [!note] <img src=x>', '---\n"><img src=x>: <img src=x>\ntags: ["><img src=x>]\n---\n', '#a"><img src=x>', '==<img src=x>=='];
+  for (const attack of attacks) {
+    const html = markdown(attack);
+    assert.doesNotMatch(html, /<(script|img)|href="(javascript|file|data)/i, attack);
+    for (const tag of html.match(/<[a-z][^>]*>/g) ?? []) assert.doesNotMatch(tag.replace(/"[^"]*"/g, ''), /\son\w+/i, attack);
+  }
+});
+test('wiki links show aliases, headings, and work inside bold and tables', () => {
+  has('[[노트|이름]]', 'data-link="노트"', '>이름<'); has('[[노트#제목]]', 'data-link="노트#제목"', '노트 › 제목');
+  has('**[[노트]]**', '<strong><button'); has('| a |\n|---|\n| [[노트\\|이름]] |', '<td><button', '>이름<');
+});
+test('missing links are marked', () => {
+  const html = markdown('[[있음]] [[없음]]', { lookup: target => target === '있음' ? { content: '' } : null });
+  assert.match(html, /wiki-link" data-link="있음/); assert.match(html, /unresolved" data-link="없음/);
+});
+test('embeds show the other note once and never loop', () => {
+  const html = markdown('![[나]]', { lookup: () => ({ content: '- [ ] 할 일\n\n![[나]]' }) });
+  assert.match(html, /class="embed"/); assert.doesNotMatch(html, /data-task/); assert.ok(html.length < 2000);
+  has('![[사진.png]]', '첨부파일은 아직');
+});
+test('nested lists, tables, callouts, highlights and tags', () => {
+  has('- a\n    - b\n1. x\n2. y', '<ul>\n<li>b', '<ol>'); has('| 이름 | 값 |\n|---|---|\n| a | b |', '<table>', '<td>b</td>');
+  const callout = has('> [!warning] **주의**\n> 본문 [[링크]]', 'data-callout="warning"', '<strong>주의</strong>', '본문 <button'); assert.doesNotMatch(callout, /\[!/);
+  has('> [!tip]\n> 본문', '>Tip<'); has('==강조 **굵게**==', '<mark>강조 <strong>'); has('할 일 #프로젝트/하위 끝', 'data-tag="프로젝트/하위"');
+  assert.doesNotMatch(markdown('이슈 #12, `#코드`, a#b'), /data-tag/);
+  has('한 줄\n다음 줄', '<br>');
+});
+test('checkbox and heading line numbers count properties and nesting', () => {
+  const source = '---\ntags: [가]\n---\n# 제목\n- [ ] 하나\n    - [x] 둘';
+  const lines = source.split('\n');
+  const html = has(source, 'id="heading-3"', 'class="properties"');
+  assert.deepEqual([...html.matchAll(/data-task="(\d+)"/g)].map(m => lines[m[1]].trim()), ['- [ ] 하나', '- [x] 둘']);
+});
+test('code is shown as written', () => has('```\n<b>[[x]]</b>\n```', '&lt;b&gt;[[x]]&lt;/b&gt;'));
