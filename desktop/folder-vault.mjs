@@ -136,6 +136,8 @@ export class FolderVault {
       }
     }));
     this.ready = true;
+    // macOS drops events for a short time after a watcher starts, so look once more.
+    this.settling = setTimeout(() => { if (!this.closed) void this.refresh(); }, 1000);
     if (this.pending.size || this.rescan) this.schedule();
     return { root: this.root, name: path.basename(this.root), notes, folders, starred: this.readState().starred, trash: this.listTrash() };
   }
@@ -402,7 +404,7 @@ export class FolderVault {
     if (change.changed.length || change.added.length || change.removed.length || change.renamed.length || change.folders) this.onChange(change);
   }
   async close() {
-    this.watchers?.forEach(watcher => watcher.close()); clearTimeout(this.timer);
+    this.watchers?.forEach(watcher => watcher.close()); clearTimeout(this.timer); clearTimeout(this.settling);
     for (const { finish } of [...this.late.values()]) finish();
     this.closed = true; await this.working;
   }
