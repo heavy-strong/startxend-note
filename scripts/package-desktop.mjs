@@ -12,7 +12,10 @@ await cp('dist', path.join(staging, 'dist'), { recursive: true });
 // The main process runs these files unbundled; everything the page needs is in dist.
 for (const item of ['desktop', 'shared', 'core.js', 'notes.js']) await cp(item, path.join(staging, item), { recursive: true, filter: file => !file.endsWith('.md') });
 await writeFile(path.join(staging, 'package.json'), JSON.stringify({ name: 'folio-desktop', version: '1.0.0', type: 'module', main: 'desktop/main.cjs', productName: 'Folio Desktop' }));
-const output = await packager({ dir: staging, out: 'release', name: 'Folio Desktop', appBundleId: 'com.startxend.folio.desktop', electronVersion, platform: process.platform, arch: process.arch, overwrite: true, asar: true });
+// The `folio` command lies outside the archive: Folio Desktop.app/Contents/Resources/cli/folio
+const extra = await mkdtemp(path.join(os.tmpdir(), 'folio-command-')), command = path.join(extra, 'cli');
+await cp('cli/dist', command, { recursive: true });
+const output = await packager({ dir: staging, out: process.argv[2] ?? 'release', name: 'Folio Desktop', appBundleId: 'com.startxend.folio.desktop', electronVersion, platform: process.platform, arch: process.arch, overwrite: true, asar: true, extraResource: [command] });
 if (process.platform === 'darwin') {
   const exec = promisify(execFile);
   for (const directory of output) {
@@ -23,5 +26,5 @@ if (process.platform === 'darwin') {
     await exec('codesign', ['--verify', '--deep', '--strict', bundle]);
   }
 }
-await rm(staging, { recursive: true, force: true });
+for (const dir of [staging, extra]) await rm(dir, { recursive: true, force: true });
 console.log(output.join('\n'));
