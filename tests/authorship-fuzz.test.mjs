@@ -28,7 +28,7 @@ function session(seed) {
   const external = next => { const before = view.state.doc.toString(), value = follow(view.state.field(marks), before, next); view.dispatch({ changes: edits(before, next), effects: setMarks.of(value), annotations: [origin.of({ kind: 'external' }), Transaction.addToHistory.of(false)] }); };
   const operations = {
     type() { let { from, to } = range(); for (let i = 0; i < 1 + pick(6); i++) { const value = one([() => fresh('m', 1), () => fresh('m', 1), () => ' '])(); insert(from, to, value, { userEvent: 'input.type' }); from = to = from + value.length; } },
-    compose() { const { from, to } = range(); let end = to; for (let i = 0; i < 3; i++) { const value = fresh('m', 1); insert(from, end, value, { userEvent: 'input.type.compose' }); end = from + value.length; } },
+    compose() { const { from, to } = range(); let end = to; for (let i = 0; i < 3; i++) { const value = fresh('m', 1); insert(from, end, value, { userEvent: i ? 'input.type.compose' : 'input.type.compose.start' }); end = from + value.length; } },
     // An input method that takes the whole word before the caret into the composition.
     recompose() { const { from, to } = range(), old = view.state.sliceDoc(from, to); insert(from, to, old + fresh('m', 1), { userEvent: 'input.type.compose' }); },
     paste() {

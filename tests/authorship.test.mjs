@@ -59,6 +59,9 @@ test('출처 바로잡기: 고른 글을 출처 모름으로 바꾸고, 그 뒤�
   assert.deepEqual(confirmMine(view, 0, 7), { count: 3, kept: 4 }); assert.equal(view.shown, 'm:사실은|a: 내 글'); undo(view); assert.equal(view.shown, 'u:사실은|a: 내 글'); undo(view); assert.equal(view.shown, 'a:사실은 내 글');
   assert.equal(correctOrigin(editor('모름'), 0, 2), 0);
 });
+test('한글 조합의 첫 글자도 직접 입력한 글이다', () => {
+  const view = editor('옛 '); view.put(2, 2, 'ㅋ', 'input.type.compose.start'); view.put(3, 3, 'ㅋ', 'input.type.compose.start'); assert.equal(view.shown, 'u:옛 |m:ㅋㅋ');
+});
 test('이모지와 결합 문자는 나뉘지 않는다', () => {
   const at = (before, after) => shown(after, follow({ runs: fill(before.length, 'm'), origins: {} }, before, after));
   assert.equal(at('😀', '😁'), 'u:😁'); assert.equal(at('가😀나', '가😀😁나'), 'm:가😀|u:😁|m:나'); assert.equal(at('e', 'e\u0301'), 'm:e|u:\u0301');

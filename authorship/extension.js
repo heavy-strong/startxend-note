@@ -60,7 +60,7 @@ function restored(text, effects) {
 }
 
 // Exact names: `isUserEvent('input')` would also accept what other plugins call `input.something`.
-const TYPED = new Set(['input.type', 'input.type.compose']);
+const TYPED = new Set(['input.type', 'input.type.compose', 'input.type.compose.start']);
 const STRUCTURE = new Set(['input', 'input.indent']);
 /** Line breaks, indents, list, quote and task marks: what Enter, Tab and format commands add for the person. */
 const isStructure = text => /^(?:[\s>*_`~=|#+-]|\d+[.)]|\[[ xX]?\]|\[\[|\]\])*$/.test(text);
