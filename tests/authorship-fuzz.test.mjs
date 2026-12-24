@@ -44,7 +44,7 @@ function session(seed) {
     undo() { for (let i = 0; i < 1 + pick(4); i++) undo(view); }, redo() { for (let i = 0; i < 1 + pick(4); i++) redo(view); },
     // Things a plugin or a command inserts must never count as typed.
     program() { const { from, to } = range(); insert(from, to, text('u', 1 + pick(3)), { userEvent: one(['input.complete', 'input.custom', 'input', 'set', 'input.replace', 'input.type.plugin', undefined]) }); },
-    burst() { const { from } = range(); insert(from, from, fresh('u', 110), { userEvent: 'input.type' }); },
+    burst() { const { from } = range(); insert(from, from, fresh('u', 21 + pick(90)), { userEvent: 'input.type' }); },
     template() { const { from, to } = range(), a = text('a', 1), b = text('u', 1); insert(from, to, a + b, { annotations: origin.of({ kind: 'template', runs: [[a.length, 'a:t'], [b.length, 'u']], origins: { t: { kind: 'ai' } } }) }); },
     outside() { const { from, to } = range(), before = view.state.doc.toString(); external(before.slice(0, from) + text('u', 1 + pick(2)) + before.slice(to)); },
     merge() {
