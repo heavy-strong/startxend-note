@@ -34,7 +34,8 @@ let timer;
 let deadline;
 let status = () => {};
 let merged = () => {};
-export function onStorage(handlers) { status = handlers.status; merged = handlers.merged; }
+let beforeClose = () => {};
+export function onStorage(handlers) { status = handlers.status; merged = handlers.merged; beforeClose = handlers.beforeClose ?? beforeClose; }
 
 function readDisk(result) {
   if (result.vault !== null) validateVault(result.vault);
@@ -135,7 +136,7 @@ export const hasUnsaved = () => live !== null && !isEmpty(changes(base, live));
 export function showVault() { return bridge?.showVault(); }
 
 const removeCloseListener = bridge?.onCloseRequested(async () => {
-  try { await flushVault(); bridge.readyToClose(); }
+  try { beforeClose(); await flushVault(); bridge.readyToClose(); }
   catch (error) { bridge.cancelClose(error.message); }
 });
 if (import.meta.hot) import.meta.hot.dispose(() => removeCloseListener?.());
