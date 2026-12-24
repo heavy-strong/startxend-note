@@ -1,0 +1,95 @@
+// Records on disk: they follow their note, survive a restart and never change a note that was not edited.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { each, fill, kindOf } from '../authorship/core.js';
+import { textHash } from '../desktop/folder-vault.mjs';
+import { files, openStore, sleep, tempFolder, until } from './helpers.mjs';
+
+const put = (root, name, text) => { fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true }); fs.writeFileSync(path.join(root, name), text); };
+const get = (root, name) => fs.readFileSync(path.join(root, name), 'utf8');
+const recordOf = (root, name) => JSON.parse(get(root, `.folio/authorship/${name}.json`));
+const has = (root, name) => fs.existsSync(path.join(root, `.folio/authorship/${name}.json`));
+const shown = (store, note) => { const parts = []; each(store.marksOf(note).runs, 0, note.content.length, (from, to, mark) => { const kind = kindOf(mark); if (parts.at(-1)?.[0] === kind) parts.at(-1)[1] += note.content.slice(from, to); else parts.push([kind, note.content.slice(from, to)]); }); return parts.map(part => part.join(':')).join('|'); };
+/** Append text of one kind, as the editor would. */
+const add = (store, note, text, mark, origin) => { const { runs, origins } = store.marksOf(note); store.edit(note, note.content + text, { runs: [...runs, ...fill(text.length, mark)], origins: origin ? { ...origins, [mark.slice(2)]: origin } : origins }); };
+const ai = { kind: 'ai', tool: 'claude', time: '2026-12-09', text: 'AI 글' };
+
+test('기록은 노트와 함께 저장되고 다시 열어도 같다. CRLF와 BOM도 유지된다', async t => {
+  const root = tempFolder(t); put(root, '업무/가.md', '\ufeff옛 글\r\n둘째 😀\r\n'); let { store, vault, note } = await openStore(t, root);
+  add(store, note('가'), '내 글', 'm'); await store.flush(); const record = recordOf(root, '업무/가');
+  assert.equal(get(root, '업무/가.md'), '\ufeff옛 글\r\n둘째 😀\r\n내 글'); assert.equal(record.version, 1); assert.equal(record.hash, textHash('옛 글\n둘째 😀\n내 글')); assert.equal(record.text, '옛 글\n둘째 😀\n내 글');
+  await vault.close(); ({ store, vault, note } = await openStore(t, root)); assert.equal(shown(store, note('가')), 'u:옛 글\n둘째 😀\n|m:내 글');
+  await vault.close(); put(root, '업무/가.md', '옛 글\n둘째 😀\n내 글\n밖에서 더함'); ({ store, note } = await openStore(t, root)); assert.equal(shown(store, note('가')), 'u:옛 글\n둘째 😀\n|m:내 글|u:\n밖에서 더함');
+});
+
+test('밖에서 바뀐 글은 출처 모름이 되고, 뒤늦게 온 기록이 출처를 채운다', async t => {
+  const root = tempFolder(t); put(root, '가.md', '처음\n'); const { store, note } = await openStore(t, root); add(store, note('가'), '내 글', 'm'); await store.flush();
+  const text = '처음\n내 글\n다른 앱의 AI 글'; put(root, '가.md', text); assert.ok(await until(() => note('가').content === text)); assert.equal(shown(store, note('가')), 'u:처음\n|m:내 글|u:\n다른 앱의 AI 글');
+  await store.flush(); await sleep(100);
+  // Their record claims everything is 내 글 except the new part, which is AI.
+  put(root, '.folio/authorship/가.json', JSON.stringify({ version: 1, hash: textHash(text), text, runs: [[7, 'me'], [text.length - 7, 'ai', 'x']], origins: { x: ai } }));
+  assert.ok(await until(() => shown(store, note('가')).includes('a:다른 앱의 AI 글') || shown(store, note('가')).includes('|a:'))); assert.equal(shown(store, note('가')), 'm:처음\n내 글|a:\n다른 앱의 AI 글');
+  put(root, '.folio/authorship/가.json', JSON.stringify({ version: 1, hash: textHash(text), text, runs: [[text.length, 'me']], origins: {} })); await sleep(400);
+  assert.equal(shown(store, note('가')), 'm:처음\n내 글|a:\n다른 앱의 AI 글');
+  put(root, '가.md', text + '\n> [!ai] AI · codex (2026-12-10)\n> 요약'); assert.ok(await until(() => /a:[^|]*요약$/.test(shown(store, note('가')))));
+});
+
+test('기록은 이름 변경, 이동, 휴지통, 복원, 밖에서 한 이름 변경을 따라간다', async t => {
+  const root = tempFolder(t); put(root, '가.md', ''); let { store, vault, note } = await openStore(t, root); add(store, note('가'), '내 글', 'm'); add(store, note('가'), 'AI 글', 'a:x', ai); await store.flush();
+  await store.move(note('가'), { title: '나', folder: '업무' }); assert.ok(has(root, '업무/나') && !has(root, '가'));
+  await store.trash(note('나')); assert.ok(!has(root, '업무/나')); await store.restore(store.notes.find(item => item.deleted)); assert.match(shown(store, note('나')), /m:내 글\|a:AI 글$/); assert.ok(has(root, '업무/나'));
+  fs.renameSync(path.join(root, '업무/나.md'), path.join(root, '다.md')); assert.ok(await until(() => note('다'))); assert.ok(await until(() => has(root, '다'))); assert.match(shown(store, note('다')), /a:AI 글$/);
+  await vault.close(); fs.renameSync(path.join(root, '다.md'), path.join(root, '라.md')); ({ store, note } = await openStore(t, root)); assert.match(shown(store, note('라')), /m:내 글\|a:AI 글$/); assert.ok(has(root, '라') && !has(root, '다'));
+});
+
+test('충돌 사본과 이전 버전에도 출처가 남는다', async t => {
+  const root = tempFolder(t); put(root, '가.md', '첫 줄'); const { store, note } = await openStore(t, root); add(store, note('가'), ' AI 글', 'a:x', { ...ai, text: ' AI 글' }); store.edit(note('가'), note('가').content + '\n끝'); await store.flush();
+  const saved = get(root, '가.md'); store.edit(note('가'), saved.replace('첫 줄', '내가 바꾼')); fs.writeFileSync(path.join(root, '가.md'), saved.replace('첫 줄', '남이 바꾼')); await store.flush();
+  const copy = store.notes.find(item => item.title.includes('충돌')); assert.match(shown(store, copy), /u:남이 바꾼.*\|a: AI 글\|/s); assert.ok(has(root, copy.path.slice(0, -3)));
+  // Put today's first version back by hand.
+  const day = fs.readdirSync(path.join(root, '.folio/history'))[0]; assert.equal(get(root, `.folio/history/${day}/가.md`), '첫 줄');
+});
+
+test('이전 버전을 되돌리면 그때의 출처도 돌아온다', async t => {
+  const root = tempFolder(t); put(root, '가.md', ''); let { store, vault, note } = await openStore(t, root); add(store, note('가'), '처음 쓴 내 글입니다', 'm'); await store.flush(); const text = get(root, '가.md'); fs.rmSync(path.join(root, '.folio/history'), { recursive: true });
+  store.edit(note('가'), '모두 지우고 새로 씀'); await store.flush(); const day = fs.readdirSync(path.join(root, '.folio/history'))[0]; fs.copyFileSync(path.join(root, '.folio/history', day, '가.md'), path.join(root, '가.md'));
+  assert.ok(await until(() => note('가').content === text)); assert.ok(await until(() => shown(store, note('가')) === 'm:처음 쓴 내 글입니다'));
+});
+
+test('`authorship: human`은 처음 본 글까지만 보증한다', async t => {
+  const root = tempFolder(t), text = '---\nauthorship: human\n---\n내가 쓴 글'; put(root, '가.md', text); let { store, vault, note } = await openStore(t, root); await store.flush(); assert.ok(has(root, '가')); assert.equal(get(root, '가.md'), text);
+  await vault.close(); put(root, '가.md', text + '\n에이전트가 더한 글'); ({ store, vault, note } = await openStore(t, root)); assert.match(shown(store, note('가')), /m:내가 쓴 글\|u:\n에이전트가 더한 글$/);
+  await vault.close(); fs.writeFileSync(path.join(root, '.folio/authorship/가.json'), '{깨짐'); ({ store, note } = await openStore(t, root)); assert.doesNotMatch(shown(store, note('가')), /m:/);
+});
+
+test('폴더 전체 확정은 출처 모름만 바꾸고 되돌릴 수 있으며 .md 파일은 그대로다', async t => {
+  const root = tempFolder(t); put(root, '업무/가.md', '옛 글'); put(root, '업무/나.md', '글\n> [!ai] 요약'); put(root, '밖.md', 'x'); const { store, note } = await openStore(t, root), before = files(root).map(name => get(root, name));
+  const { count, undo } = store.confirm(store.notes.filter(item => item.folder === '업무')); await store.flush(); assert.equal(count, 2); assert.equal(shown(store, note('가')), 'm:옛 글'); assert.equal(shown(store, note('나')), 'm:글\n|a:> [!ai] 요약'); assert.equal(recordOf(root, '업무/가').runs[0][1], 'me');
+  assert.deepEqual(files(root).map(name => get(root, name)), before); assert.ok(!has(root, '밖'));
+  add(store, note('가'), ' 추가', 'm'); undo(); await store.flush(); assert.equal(shown(store, note('가')), 'u:옛 글|m: 추가'); assert.equal(shown(store, note('나')), 'u:글\n|a:> [!ai] 요약');
+});
+
+test('속성은 AI 글이 있는 노트를 저장할 때만 바꾸고, 링크 변경은 원래 종류를 따른다', async t => {
+  const root = tempFolder(t); put(root, '가.md', '글'); put(root, '나.md', '> [!ai] 요약'); const { store, note } = await openStore(t, root);
+  store.edit(note('가'), '글 더'); await store.flush(); assert.equal(get(root, '가.md'), '글 더'); assert.equal(get(root, '나.md'), '> [!ai] 요약');
+  add(store, note('나'), '\n내 글', 'm'); await store.flush(); assert.equal(get(root, '나.md'), '---\nauthorship: mixed\n---\n> [!ai] 요약\n내 글'); assert.match(shown(store, note('나')), /\|a:> \[!ai\] 요약\|m:\n내 글$/);
+});
+
+test('강제 종료 뒤 복구한 글도 출처를 유지한다', async t => {
+  const root = tempFolder(t); put(root, '가.md', '글'); let saved = []; const journal = { read: () => saved, write: (_root, list) => { saved = JSON.parse(JSON.stringify(list)); }, clear: () => { saved = []; } };
+  const first = await openStore(t, root, { journal }); add(first.store, first.note('가'), ' 내 글', 'm'); add(first.store, first.note('가'), ' AI', 'a:x', ai); first.store.writeJournal(); first.store.stopTimers(); await first.vault.close();
+  const { store, note } = await openStore(t, root, { journal }); assert.match(shown(store, note('가')), /u:글\|m: 내 글\|a: AI$/);
+});
+
+test('노트 6,000개: 기능을 켜도 고치지 않은 파일은 바이트까지 같다', { timeout: 60_000 }, async t => {
+  const root = tempFolder(t), bodies = ['평범한 글', '---\nauthorship: ai\n---\nAI 글', '---\nauthorship: human\n---\n내 글', '글\r\n> [!ai] 요약\r\n> 둘', '한 줄 *(AI · 2026-12-09)*'];
+  for (let i = 0; i < 6000; i++) put(root, `폴더 ${i % 30}/노트 ${i}.md`, `${bodies[i % 5]} ${i}`);
+  const sum = () => files(root).sort().map(name => { const full = path.join(root, name); return name + createHash('sha256').update(fs.readFileSync(full)).digest('hex') + fs.statSync(full).mtimeMs; });
+  const before = sum(), start = performance.now(), { store, vault, note } = await openStore(t, root), opened = performance.now() - start;
+  for (const item of store.notes) store.marksOf(item); const read = performance.now() - start - opened; await store.flush();
+  const after = sum(); assert.deepEqual(after, before); assert.equal(store.notes.length, 6000);
+  await vault.close(); const again = performance.now(); await openStore(t, root); t.diagnostic(`open ${Math.round(opened)} ms, all origins ${Math.round(read)} ms, open again with 1,200 records ${Math.round(performance.now() - again)} ms`);
+});

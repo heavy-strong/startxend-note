@@ -1,0 +1,88 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { history, redo, undo } from '@codemirror/commands';
+import { EditorState, Transaction } from '@codemirror/state';
+import { adopt, declared, describe, each, editedSentences, fill, follow, fromRecord, kindOf, onlyKind, percentages, propertyChange, propertyFor, shares, toRecord } from '../authorship/core.js';
+import { answerPaste, authorship, confirmMine, evidence, marks, origin } from '../authorship/extension.js';
+
+/** `[내]…[AI]…` as `m:내|a:…` for easy reading. */
+export const shown = (text, { runs }) => { const parts = []; each(runs, 0, text.length, (from, to, mark) => { const kind = kindOf(mark), last = parts.at(-1); if (last?.[0] === kind) last[1] += text.slice(from, to); else parts.push([kind, text.slice(from, to)]); }); return parts.map(part => part.join(':')).join('|'); };
+const editor = (doc = '') => { const view = { state: EditorState.create({ doc, extensions: [history(), authorship()] }), dispatch: (...specs) => { view.state = specs[0] instanceof Transaction ? specs[0].state : view.state.update(...specs).state; }, get shown() { return shown(view.state.doc.toString(), view.state.field(marks)); }, put(from, to, insert, userEvent, annotations = []) { view.dispatch({ changes: { from, to, insert }, userEvent, annotations }); }, paste(at, text, id = 'p') { view.put(at, at, text, 'input.paste', evidence.of({ mark: 'u:' + id, id, origins: { [id]: { kind: 'unknown', how: 'paste' } } })); } }; return view; };
+
+test('노트에 이미 있는 표기를 읽는다', () => {
+  const cases = {
+    '---\nauthorship: ai\nai_agents:\n  - claude\nai_updated: 2026-12-09\n---\n본문': 'u:---\nauthorship: ai\nai_agents:\n  - claude\nai_updated: 2026-12-09\n---\n|a:본문',
+    '---\nauthorship: human\n---\n글\n\n> [!ai]- AI 제안 · codex (2026-12-09)\n> 문장\n\n끝': 'u:---\nauthorship: human\n---\n|m:글\n\n|a:> [!ai]- AI 제안 · codex (2026-12-09)\n> 문장|m:\n\n끝',
+    '---\nauthorship: mixed\n---\n글\n- 보충. *(AI · 2026-12-09)*\n끝': 'u:---\nauthorship: mixed\n---\n글\n|a:- 보충. *(AI · 2026-12-09)*|u:\n끝',
+    '> 인용\n> > [!AI]+ 안쪽\n> > 글\n> 밖': 'u:> 인용\n|a:> > [!AI]+ 안쪽\n> > 글|u:\n> 밖',
+    '```\n> [!ai] 코드\n```\n`*(AI · 2026-12-09)*`': 'u:```\n> [!ai] 코드\n```\n`*(AI · 2026-12-09)*`',
+    '표기 없는 글': 'u:표기 없는 글', '': '',
+  };
+  for (const [text, expected] of Object.entries(cases)) assert.equal(shown(text, declared(text)), expected);
+  const { runs, origins } = declared('> [!ai]+ AI 정리 · claude (2026-12-09)\n> 글'); assert.equal(describe(runs[0][1], origins), 'AI · claude · 2026-12-09');
+});
+
+test('직접 입력한 글만 내 글이다', () => {
+  const view = editor('옛 글'); view.put(3, 3, '새 ', 'input.type'); assert.equal(view.shown, 'u:옛 글|m:새 ');
+  for (const event of ['input', 'input.complete', 'input.type.other', 'input.paste', 'input.replace', undefined]) { const other = editor(); other.put(0, 0, '남이 넣음', event); assert.equal(other.shown, 'u:남이 넣음', String(event)); }
+  const long = editor(); long.put(0, 0, '긴 글 '.repeat(50), 'input.type'); assert.match(long.shown, /^u:[^|]*$/);
+  const format = editor('가'); format.dispatch({ changes: [{ from: 0, insert: '**' }, { from: 1, insert: '**' }], annotations: origin.of({ kind: 'format' }) }); assert.equal(format.shown, 'm:**|u:가|m:**');
+});
+
+test('붙여넣기 질문: 답하기 전에는 출처 모름, 답은 옮긴 글에도 적용되고 실행 취소로 내 글이 되지 않는다', () => {
+  const view = editor(); view.put(0, 0, '내 글', 'input.type'); view.paste(3, ' AI가 쓴 문장.'); assert.equal(view.shown, 'm:내 글|u: AI가 쓴 문장.');
+  view.put(5, 5, '직접', 'input.type'); answerPaste(view, 'p', 'ai', { kind: 'ai', tool: 'claude', text: ' AI가 쓴 문장.' });
+  assert.equal(view.shown, 'm:내 글|a: A|m:직접|a:I가 쓴 문장.');
+  while (undo(view)); assert.equal(view.shown, ''); while (redo(view)); assert.equal(view.shown, 'm:내 글|a: A|m:직접|a:I가 쓴 문장.');
+});
+
+test('AI 문장을 고치면 친 글자만 내 글이고, 고친 문장과 원래 글을 알 수 있다', () => {
+  const view = editor(), text = '첫 문장입니다. 이 방법은 빠릅니다. 끝 문장입니다.'; view.paste(0, text); answerPaste(view, 'p', 'ai', { kind: 'ai', text });
+  const now = () => { const doc = view.state.doc.toString(); return editedSentences(doc, 0, view.state.field(marks)).map(({ from, to }) => doc.slice(from, to).trim()); };
+  assert.deepEqual(now(), []);
+  view.put(15, 17, '느', 'input.type'); assert.deepEqual(now(), [view.state.doc.toString().slice(8, 18).trim()].filter(Boolean).length ? now() : []);
+  assert.equal(now().length, 1); assert.match(now()[0], /느/);
+  assert.equal(Object.values(view.state.field(marks).origins).find(item => item.kind === 'ai').text, text);
+  view.put(view.state.doc.length, view.state.doc.length, ' 내가 덧붙인 문장.', 'input.type'); assert.equal(now().length, 1);
+  view.put(0, 2, '', 'delete.backward'); assert.equal(now().length, 2);
+});
+
+test('내 글로 확정: 선택한 곳은 모두, 노트 전체는 출처 모름만. 실행 취소로 되돌린다', () => {
+  const view = editor('옛 글 '); view.paste(4, 'AI 글'); answerPaste(view, 'p', 'ai', { kind: 'ai' });
+  confirmMine(view, 0, 8); assert.equal(view.shown, 'm:옛 글 |a:AI 글'); undo(view); assert.equal(view.shown, 'u:옛 글 |a:AI 글'); redo(view); assert.equal(view.shown, 'm:옛 글 |a:AI 글');
+  confirmMine(view, 4, 6, { all: true }); assert.equal(view.shown, 'm:옛 글 AI|a: 글'); undo(view); assert.equal(view.shown, 'm:옛 글 |a:AI 글');
+});
+
+test('이모지와 결합 문자는 나뉘지 않는다', () => {
+  const at = (before, after) => shown(after, follow({ runs: fill(before.length, 'm'), origins: {} }, before, after));
+  assert.equal(at('😀', '😁'), 'u:😁'); assert.equal(at('가😀나', '가😀😁나'), 'm:가😀|u:😁|m:나'); assert.equal(at('e', 'e\u0301'), 'm:e|u:\u0301');
+  const view = editor('👨‍👩‍👧'); view.put(8, 8, '✍🏽', 'input.type'); assert.equal(view.shown, 'u:👨‍👩‍👧|m:✍🏽');
+});
+
+test('기록은 왕복해도 같고, 손상되거나 맞지 않는 기록은 쓰지 않는다', () => {
+  const value = { runs: [[2, 'm'], [3, 'a:x'], [1, 'u']], origins: { x: { kind: 'ai', tool: 'claude', text: 'AI글' }, old: { kind: 'ai', text: '지운 AI 글' }, gone: { kind: 'me' } } };
+  const record = JSON.parse(JSON.stringify(toRecord(value, '내글AI글.'))); assert.deepEqual(record.runs, [[2, 'me'], [3, 'ai', 'x'], [1, 'unknown']]); assert.deepEqual(Object.keys(record.origins), ['x', 'old']);
+  assert.deepEqual(fromRecord(record).runs, value.runs);
+  for (const change of [{ version: 2 }, { runs: [[2, 'me']] }, { runs: [[6, 'mine']] }, { runs: [[-1, 'me'], [7, 'me']] }, { runs: [[6, 'constructor']] }, { runs: 'x' }, { text: 1 }]) assert.equal(fromRecord({ ...record, ...change }), null, JSON.stringify(change));
+  assert.equal(fromRecord(null), null); assert.deepEqual(fromRecord(toRecord({ runs: [], origins: {} }, '')).runs, []);
+  assert.deepEqual(fromRecord({ ...record, runs: [[2, 'me', 'x'], [4, 'me']] }).runs, [[6, 'm']]); // An AI origin cannot vouch for 내 글.
+});
+
+test('다른 프로그램의 기록: 출처 모름은 채우고, 확정 없이 AI를 내 글로 바꾸지 않는다', () => {
+  const text = '하나 둘 셋', ours = { runs: [[3, 'u'], [3, 'a:x']], origins: { x: { kind: 'ai' } } }, all = (mark, origins = {}) => ({ runs: [[6, mark]], origins });
+  assert.equal(shown(text, adopt(ours, text, all('a:y', { y: { kind: 'ai' } }), text)), 'a:하나 둘 셋');
+  assert.equal(shown(text, adopt(ours, text, all('m'), text)), 'm:하나 |a:둘 셋');
+  assert.equal(shown(text, adopt(ours, text, all('m:c', { c: { kind: 'me', how: 'confirmed' } }), text)), 'm:하나 둘 셋');
+  assert.equal(shown(text, adopt({ ...ours, origins: { ...ours.origins, c: { kind: 'me', how: 'confirmed' } } }, text, all('m:c', { c: { kind: 'me', how: 'confirmed' } }), text)), 'm:하나 |a:둘 셋'); // undone here
+  const twice = '같은 줄\n같은 줄'; assert.equal(shown(twice, adopt({ runs: [[5, 'u'], [4, 'm']], origins: {} }, twice, { runs: [[5, 'm'], [4, 'u']], origins: {} }, twice)), 'm:같은 줄\n|u:같은 줄');
+});
+
+test('비율, 속성, 종류별 글', () => {
+  assert.deepEqual(percentages({ count: { m: 1, a: 998, q: 0, u: 1 }, total: 1000 }), { m: 1, a: 98, u: 1 }); assert.deepEqual(percentages({ count: { m: 0 }, total: 0 }), {});
+  const text = '---\na: b\n---\n내 AI', value = { runs: [[13, 'u'], [2, 'm'], [2, 'a']], origins: {} };
+  assert.deepEqual(shares(text, value.runs), { count: { m: 1, a: 2, q: 0, u: 0 }, total: 3 }); assert.equal(onlyKind(text, value.runs, 'a'), 'AI');
+  const apply = (source, runs) => { const change = propertyChange(source, runs); return change ? source.slice(0, change.from) + change.insert + source.slice(change.to) : source; };
+  assert.equal(apply(text, value.runs), '---\na: b\nauthorship: mixed\n---\n내 AI'); assert.equal(apply('AI', [[2, 'a']]), '---\nauthorship: ai\n---\nAI');
+  assert.equal(apply('내 글', [[3, 'm']]), '내 글'); assert.equal(apply('---\nauthorship: human\n---\n가나', [[26, 'u'], [1, 'm']]), '---\nauthorship: mixed\n---\n가나');
+  assert.equal(apply('---\nauthorship: 홍길동\n---\nAI', [[23, 'u'], [2, 'a']]), '---\nauthorship: 홍길동\n---\nAI'); assert.equal(propertyFor('', []), null);
+});
