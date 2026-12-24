@@ -34,6 +34,8 @@ npm run dev:desktop
 npm run package:desktop
 ```
 
+앱에는 [`folio` 명령](../docs/folio-command.md)이 함께 들어갑니다. 다른 폴더에 만들려면 `npm run package:desktop -- <폴더>`를 실행합니다.
+
 현재 Apple Silicon 환경의 결과:
 
 `release/Folio Desktop-darwin-arm64/Folio Desktop.app`
