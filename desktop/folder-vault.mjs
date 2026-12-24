@@ -22,6 +22,8 @@ function moveNew(from, to) {
     fs.renameSync(from, to);
   }
 }
+const DRAFT_LIFE = 5000; // docs/drafts.md
+const UNSAVED = '다른 앱에 저장하지 않은 글이 있는 노트입니다. 잠시 후 다시 시도해 주세요.';
 const OWN_TEMP = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(\.old)?$/;
 const gone = error => ['ENOENT', 'ENOTDIR'].includes(error.code);
 const localDay = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
@@ -83,10 +85,11 @@ export class FolderVault {
 
   // ── Authorship records (docs/authorship.md) ──────────────────────────────
   /** `.folio/authorship/<folder>/<title>.json`. A name that would become too long is shortened with a hash. */
-  recordFile(rel, base = 'authorship') {
+  recordFile(rel, base = 'authorship') { return this.inside(path.join('.folio', base, this.recordName(rel))); }
+  recordName(rel) {
     let name = path.basename(rel).replace(/\.md$/i, '') + '.json';
     if (Buffer.byteLength(name) > 255) name = [...name].slice(0, 40).join('') + '~' + textHash(pathKey(rel)).slice(0, 16) + '.json';
-    return this.inside(path.join('.folio', base, path.dirname(rel), name));
+    return path.join(path.dirname(rel), name);
   }
   readJson(full) {
     try { const bytes = fs.readFileSync(full), value = JSON.parse(bytes); return value && typeof value === 'object' ? { value, hash: hashOf(bytes) } : null; }
@@ -156,6 +159,18 @@ export class FolderVault {
     const hash = textHash(text);
     for (const day of days.filter(name => /^\d{4}-\d{2}-\d{2}$/.test(name)).sort().reverse()) { const found = this.readJson(this.recordFile(rel, path.join('history', day))); if (found?.value.hash === hash) return found.value; }
     return null;
+  }
+
+  // ── Unsaved text in other programs (docs/drafts.md) ─────────────────────
+  /** Does another program hold text for this note that is not in the file yet? */
+  hasDraft(rel) {
+    const dir = path.join(this.own, 'drafts'), key = pathKey(rel);
+    let names; try { names = fs.readdirSync(dir).filter(name => name.endsWith('.json')); } catch { return false; }
+    return names.some(name => {
+      const value = this.readJson(path.join(dir, name))?.value, age = Date.now() - value?.time;
+      // Not renewed for a few seconds: that program was closed or crashed.
+      return value?.version === 1 && Math.abs(age) < DRAFT_LIFE && Array.isArray(value.notes) && value.notes.some(item => typeof item === 'string' && pathKey(item) === key);
+    });
   }
 
   // ── Reading ──────────────────────────────────────────────────────────────
@@ -232,6 +247,7 @@ export class FolderVault {
    */
   save(rel, text, baseHash, record = null) {
     const full = this.file(rel);
+    if (this.hasDraft(rel)) return { busy: true };
     const current = this.readSettled(full, baseHash);
     if (!current) return { missing: true };
     const before = this.describe(rel, current.bytes, current.stat);
@@ -319,6 +335,7 @@ export class FolderVault {
     const target = (folder ? folder + '/' : '') + title + '.md';
     const to = this.file(target);
     if (target === rel) return { path: rel };
+    if (this.hasDraft(rel)) throw new Error(UNSAVED);
     if (folder) this.mkdir(folder);
     // On most disks a name that differs only in case or Unicode form is this very file. On others it can be another note.
     const there = fs.lstatSync(to, { bigint: true, throwIfNoEntry: false }), here = there && fs.lstatSync(from, { bigint: true, throwIfNoEntry: false });
@@ -367,6 +384,7 @@ export class FolderVault {
   outside(rel, file, { bytes, stat }) { return this.remember(rel, { ...file, earlier: Boolean(bytes?.length) && this.inHistory(bytes) }, stat); }
   /** Move a note to Folio's trash, unless it changed since the caller read it. */
   trash(rel, baseHash) {
+    if (this.hasDraft(rel)) throw new Error(UNSAVED);
     const current = this.readSettled(this.file(rel), baseHash);
     if (!current) return { missing: true };
     const file = this.describe(rel, current.bytes, current.stat);
@@ -509,9 +527,9 @@ export class FolderVault {
       if (this.rescan) this.schedule(); // Files may have arrived in a new folder before it was watched.
     }
     // A record may arrive before or after the text it describes.
-    const top = path.join(this.own, 'authorship'), touched = new Set([...change.changed, ...change.added].map(file => file.path));
+    const touched = new Set([...change.changed, ...change.added].map(file => file.path));
     if (recordNames.size || touched.size || everything) for (const rel of this.known.keys()) {
-      if (!touched.has(rel) && !(everything && this.records.has(rel)) && !(recordNames.size && recordNames.has(pathKey(path.relative(top, this.recordFile(rel)).split(path.sep).join('/'))))) continue;
+      if (!touched.has(rel) && !(everything && this.records.has(rel)) && !(recordNames.size && recordNames.has(pathKey(this.recordName(rel).split(path.sep).join('/'))))) continue;
       const record = this.newRecord(rel); if (record) change.records.push({ path: rel, record });
     }
     for (const file of change.changed) { const record = this.historyRecord(file.path, file.text); if (record) change.records.push({ path: file.path, record }); }

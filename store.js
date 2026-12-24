@@ -8,6 +8,7 @@ const SAVE_DELAY = 400, MAX_DELAY = 2000, RETRY = 5000;
 const RECENT = 10_000;      // How long an older version may still be what another app started from.
 export const BUSY = 6000;   // Obsidian saves about every 2 s while typing; three times that means it stopped.
 const TYPING = 3000;
+const PATIENCE = 8000;       // How long closing waits for another program to save its text.
 const EMPTY_WAIT = 3000;    // An emptied file is usually filled again well before this.
 /** Does going from one text to the other lose anything? */
 const removes = (from, to) => changesBetween(from, to).some(change => change.to > change.from);
@@ -23,6 +24,7 @@ export class NoteStore {
     this.on = { text() {}, marks() {}, settled: () => true, list() {}, status() {}, notice() {}, ...on };
     this.notes = []; this.folders = []; this.records = new Map(); this.queue = Promise.resolve(); this.count = 0;
     this.kept = []; // journal entries that could not be brought back yet
+    this.patience = PATIENCE;
     this.missed = []; this.retry = RETRY; // reports from outside that could not be taken in yet
     bridge.onChange(change => this.enqueue(() => this.external(change)).catch(error => this.on.status('error', error)));
   }
@@ -113,10 +115,13 @@ export class NoteStore {
   /** Another writer's record for a note. */
   absorbRecord(note, stored) {
     const theirs = fromRecord(stored); if (!theirs) return;
-    const ours = this.marksOf(note), marks = adopt(ours, note.content, theirs, stored.text);
-    this.record(note).stored = {};
-    if (marks === ours) return;
-    this.setMarks(note, marks); this.on.marks(note); this.schedule();
+    const record = this.record(note), text = note.content, ours = this.marksOf(note), marks = adopt(ours, text, theirs, stored.text), same = stored.text === text;
+    record.stored = {}; record.ahead = same ? null : stored; // It may describe text that arrives in a moment.
+    if (marks !== ours) this.setMarks(note, marks);
+    // Their record took the place of ours. Write again only what it does not say, or two apps would never stop.
+    if (same ? adopt(theirs, text, marks, text) !== theirs : marks.runs.some(([, mark]) => kindOf(mark) !== UNKNOWN)) { record.savedMarks = null; this.schedule(); }
+    else record.savedMarks = marks;
+    if (marks !== ours) this.on.marks(note);
   }
   /** Make everything of unknown origin in these notes 내 글. Returns the number of notes and a way back. */
   confirm(notes) {
@@ -184,14 +189,23 @@ export class NoteStore {
   }
   stopTimers() { clearTimeout(this.timer); clearTimeout(this.deadline); this.deadline = undefined; }
   /** Resolves when every edit so far is on disk, rejects if it cannot be. */
-  async flush() { this.stopTimers(); await this.enqueue(() => this.saveDirty()); }
-  async saveDirty() {
-    const failed = new Map(); // One note that cannot be written must not hold back the others.
-    for (let dirty; (dirty = this.notes.filter(note => this.isUnsaved(note) && !failed.has(note))).length;) {
-      this.writeJournal();
-      for (const note of dirty) try { await this.saveNote(note); } catch (error) { failed.set(note, error); }
+  async flush() {
+    for (const end = this.now() + this.patience; ;) {
+      this.stopTimers();
+      if (!await this.enqueue(() => this.saveDirty())) return;
+      if (this.now() > end) throw new Error('다른 앱에 저장하지 않은 글이 있어 기다리는 노트가 있습니다. 그 앱에서 입력을 멈춘 뒤 다시 시도해 주세요.');
+      await new Promise(resolve => setTimeout(resolve, 100));
     }
-    if (!failed.size) { this.settleJournal(); this.on.status('saved'); return; }
+  }
+  /** Returns how many notes have to wait because another program has unsaved text for them. */
+  async saveDirty() {
+    const failed = new Map(), waiting = new Set(); // One note that cannot be written must not hold back the others.
+    for (let dirty; (dirty = this.notes.filter(note => this.isUnsaved(note) && !failed.has(note) && !waiting.has(note))).length;) {
+      this.writeJournal();
+      for (const note of dirty) try { if (await this.saveNote(note) === 'busy') waiting.add(note); } catch (error) { failed.set(note, error); }
+    }
+    if (!failed.size && waiting.size) { this.writeJournal(); this.stopTimers(); this.timer = setTimeout(() => this.schedule(0), 300); return waiting.size; }
+    if (!failed.size) { this.settleJournal(); this.on.status('saved'); return 0; }
     this.writeJournal();
     const [[note, cause]] = failed;
     const error = new Error(`“${note.title}”${failed.size > 1 ? ` 외 ${failed.size - 1}개` : ''}: ${cause.message}${this.unprotected ? ' 임시 보관도 하지 못했습니다. 저장될 때까지 창을 닫지 마세요.' : ''}`, { cause });
@@ -219,6 +233,7 @@ export class NoteStore {
       this.updateProperty(note);
       const text = note.content, marks = this.marksOf(note);
       const result = await this.bridge.save(note.path, text, record.hash, toRecord(marks, text));
+      if (result.busy) return 'busy';
       if (result.conflict) {
         await this.absorb(note, result.file);
         const state = record.emptied; // Give whoever is writing the file time to finish.
@@ -298,6 +313,7 @@ export class NoteStore {
     // Whoever follows the notation has already said which part is AI.
     this.setMarks(note, overlay(follow(this.marksOf(note), note.content, merged.text), declared(merged.text, { property: false })));
     note.content = merged.text; this.on.text(note, merged.text);
+    if (record.ahead?.text === note.content) this.absorbRecord(note, record.ahead);
     if (this.isDirty(note)) this.schedule();
   }
   /** The file now holds this version. */
@@ -381,7 +397,7 @@ export class NoteStore {
     return this.enqueue(async () => {
       this.requireFree(note);
       if (title !== null && invalidTitle(title)) throw new Error('제목은 비울 수 없고 \\ / : * ? " < > | 문자를 쓸 수 없습니다.');
-      await this.saveNote(note);
+      if (await this.saveNote(note) === 'busy') throw new Error('다른 앱에 저장하지 않은 글이 있는 노트입니다. 잠시 후 다시 시도해 주세요.');
       const { path } = await this.bridge.move(note.path, folder ?? note.folder, title?.trim().normalize('NFC') ?? undefined);
       const star = note.star; this.place(note, path);
       if (star) await this.saveStars();
@@ -394,7 +410,7 @@ export class NoteStore {
   trash(note) {
     return this.enqueue(async () => {
       this.requireFree(note);
-      await this.saveNote(note);
+      if (await this.saveNote(note) === 'busy') throw new Error('다른 앱에 저장하지 않은 글이 있는 노트입니다. 잠시 후 다시 시도해 주세요.');
       const result = await this.bridge.trash(note.path, this.record(note).hash);
       if (result.conflict) { await this.take(result.file); throw new Error('방금 다른 앱에서 바뀐 노트라 옮기지 않았습니다. 내용을 확인해 주세요.'); }
       this.forget(note);
