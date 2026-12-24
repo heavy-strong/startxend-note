@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { markdownLanguage } from '@codemirror/lang-markdown';
-import { EditorState } from '@codemirror/state';
+import { EditorState, Transaction } from '@codemirror/state';
 import { bodyStart, guard, layer, needsLine, setLayer, toggledTask, unfold, wikiSyntax } from '../editor.js';
 import { marks, origin } from '../authorship/extension.js';
 
@@ -29,7 +29,8 @@ test('접힌 글은 입력으로 지워지지 않고 먼저 펼쳐진다', () =>
   const parts = state => state.field(layer).parts, deleting = [[from - 1, from + 1], [to - 1, to], [from, from + 1], [0, doc.length], [from, to]];
   for (const [a, b] of deleting) for (const insert of ['', 'ㄱ']) for (const userEvent of ['delete.backward', 'input.type', 'input.paste', 'delete.cut', 'move.drop', undefined]) {
     const tr = folded.update({ changes: { from: a, to: b, insert }, userEvent }); assert.equal(tr.state.doc.toString(), doc, `${a}-${b} ${userEvent}`); assert.deepEqual(parts(tr.state), []); assert.ok(tr.effects.some(effect => effect.is(unfold)));
-    assert.notEqual(tr.state.update({ changes: { from: a, to: b, insert }, userEvent }).state.doc.toString(), doc, 'once it can be seen it can be deleted');
+    const again = ms => { const next = tr.state.update({ changes: { from: a, to: b, insert }, userEvent, annotations: Transaction.time.of(tr.annotation(Transaction.time) + ms) }).state.doc.toString(); return next === doc; };
+    assert.ok(again(900), 'the same word or key repeat goes on'); assert.ok(!again(1100), 'once it was seen it can be deleted');
   }
   for (const at of [0, 3, from, to, doc.length]) { const { state } = folded.update({ changes: { from: at, insert: '새' }, userEvent: 'input.type' }), [part] = parts(state); assert.equal(state.doc.length, doc.length + 1); assert.equal(state.sliceDoc(part.from, part.to), '접힌AI글', String(at)); }
   assert.equal(parts(folded.update({ selection: { anchor: from + 2 } }).state).length, 0, 'a jump into it opens it'); assert.equal(parts(folded.update({ selection: { anchor: 0, head: doc.length } }).state).length, 1);

@@ -63,24 +63,26 @@ class Fold extends WidgetType {
   ignoreEvent() { return true; }
 }
 const moved = (list, changes) => list.map(item => ({ ...item, from: changes.mapPos(item.from, 1), to: changes.mapPos(item.to, -1) })).filter(item => item.to > item.from);
-const layerOf = (parts, pieces, doc) => ({ parts, pieces, folds: Decoration.set(parts.map(({ from, to }) => Decoration.replace({ widget: new Fold(doc.sliceString(from, to).replace(/\s/g, '').length) }).range(from, to))) });
+/** After a key unfolded text, the rest of that key press, word or repeat must not delete it either. */
+const PAUSE = 1000, OPEN = { parts: [], time: -Infinity };
+const layerOf = (parts, pieces, doc, shut = OPEN) => ({ parts, pieces, shut, folds: Decoration.set(parts.map(({ from, to }) => Decoration.replace({ widget: new Fold(doc.sliceString(from, to).replace(/\s/g, '').length) }).range(from, to))) });
 export const layer = StateField.define({
   create: state => layerOf([], [], state.doc),
   update(value, tr) {
-    if (tr.docChanged && (value.parts.length || value.pieces.length)) value = layerOf(moved(value.parts, tr.changes), moved(value.pieces, tr.changes), tr.newDoc);
-    for (const effect of tr.effects) { if (effect.is(setLayer)) value = layerOf(effect.value.parts, effect.value.pieces, tr.newDoc); if (effect.is(unfold)) value = layerOf([], value.pieces, tr.newDoc); }
+    if (tr.docChanged && (value.parts.length || value.pieces.length || value.shut.parts.length)) value = layerOf(moved(value.parts, tr.changes), moved(value.pieces, tr.changes), tr.newDoc, { ...value.shut, parts: moved(value.shut.parts, tr.changes) });
+    for (const effect of tr.effects) { if (effect.is(setLayer)) value = layerOf(effect.value.parts, effect.value.pieces, tr.newDoc, value.shut); if (effect.is(unfold)) value = layerOf([], value.pieces, tr.newDoc, effect.value ? { parts: value.parts.length ? value.parts : value.shut.parts, time: tr.annotation(Transaction.time) } : OPEN); }
     return value;
   },
   provide: field => [EditorView.decorations.from(field, value => value.folds), EditorView.atomicRanges.of(view => view.state.field(field).folds)],
 });
 /** Text that cannot be seen must not be deleted by a key: it is unfolded instead. A jump into it unfolds it too. */
 export const guard = EditorState.transactionFilter.of(tr => {
-  const { parts } = tr.startState.field(layer); if (!parts.length) return tr;
+  const { parts, shut } = tr.startState.field(layer), kept = parts.length ? parts : tr.annotation(Transaction.time) - shut.time < PAUSE ? shut.parts : []; if (!kept.length) return tr;
   if (tr.docChanged && !tr.annotation(origin)) {
-    let touched = false; tr.changes.iterChangedRanges((from, to) => { if (parts.some(part => from < part.to && to > part.from)) touched = true; });
-    if (touched) return { effects: unfold.of(null) };
+    let touched = false; tr.changes.iterChangedRanges((from, to) => { if (kept.some(part => from < part.to && to > part.from)) touched = true; });
+    if (touched) return { effects: unfold.of(true) }; // `true`: a key was stopped.
   }
-  const at = tr.selection?.main; if (!at) return tr;
+  const at = parts.length && tr.selection?.main; if (!at) return tr;
   const now = tr.docChanged ? moved(parts, tr.changes) : parts;
   return now.some(part => [at.from, at.to].some(end => end > part.from && end < part.to)) ? [tr, { effects: unfold.of(null) }] : tr;
 });
@@ -116,7 +118,7 @@ export function createEditor(parent, { onChange, onOpenLink, suggest, onPaste, o
     EditorView.contentAttributes.of({ 'aria-label': label, spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off' }),
     EditorView.updateListener.of(update => { const value = update.state.field(marks); if ((update.docChanged || value !== update.startState.field(marks)) && !update.transactions.every(tr => tr.annotation(origin)?.kind === 'external')) onChange(update.state.doc.toString(), value); }),
     authorship({ onPaste, skip: frontLength }), layer, guard, shownMarks.compute([marks, layer], state => dressed(state.field(marks), state.field(layer).pieces)),
-    EditorView.updateListener.of(update => { if (update.transactions.some(tr => tr.effects.some(effect => effect.is(unfold)))) onUnfold?.(); if (update.selectionSet) onSelect?.(); }),
+    EditorView.updateListener.of(update => { if (update.startState.field(layer).parts.length && update.transactions.some(tr => tr.effects.some(effect => effect.is(unfold)))) onUnfold?.(); if (update.selectionSet) onSelect?.(); }),
     // Before the key arrives, so that composing Korean text is not disturbed.
     EditorView.domEventHandlers({ keydown(event, view) { if (!event.metaKey && !event.ctrlKey && (event.key.length === 1 || event.key === 'Process')) ownLine(view); }, paste(_event, view) { ownLine(view); } }),
     EditorView.domEventHandlers({ mousedown(event, view) {
