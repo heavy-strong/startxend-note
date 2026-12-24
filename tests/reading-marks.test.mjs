@@ -27,6 +27,9 @@ test('목록 항목의 선과 표시는 그 항목의 글에만 붙고 하위 �
   assert.doesNotMatch(html, /<li[^>]*(line-from|data-from=)/); assert.match(html, /<li[^>]*>\s*<span[^>]*class="line-from-ai" data-from="[^"]*"><span class="from-ai"[^>]*>부모<\/span><\/span>\s*<ul/); assert.match(html, /<li class="task[^>]*>\s*<span[^>]*class="line-from-ai"/);
   assert.equal((html.match(/<span/g)).length, (html.match(/<\/span>/g)).length); assert.doesNotMatch(markdown(text), /<span/);
 });
+test('P6: 링크 별칭은 별칭을 쓴 사람의 글이다', () => {
+  const [text, marks] = build(['m', '[[내 노트|'], ['a:x', 'AI가 쓴 별칭'], ['m', ']] 뒤 '], ['a:x', '[[AI 노트|'], ['m', '내 별칭]] 끝']); assert.deepEqual(kinds(markdown(text, { marks })), ['ai:AI가 쓴 별칭', 'me: 뒤 ', 'me:내 별칭', 'me: 끝']);
+});
 test('다르게 적힌 AI 글은 뒤에 있는 같은 내 글의 출처를 받지 않는다', () => {
   const [text, marks] = build(['a:x', '&#44032;**굵게** '], ['m', '가']); assert.ok(!kinds(markdown(text, { marks })).some(item => item === 'me:가'), kinds(markdown(text, { marks })).join('|'));
 });

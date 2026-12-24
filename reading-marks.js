@@ -69,7 +69,13 @@ export function readingMarks(state) {
       const text = child.type === 'text' || child.type === 'code_inline' ? child.content : child.type === 'tag' ? '#' + child.content : child.type === 'wiki' ? child.meta.target : null;
       if (child.type === 'link_close' && !lost) { const url = source.slice(cursor, to).match(URL_PART); if (url) cursor += url[0].length; }
       if (!text) continue;
-      const at = lost ? -1 : locate(text, cursor, to);
+      let at = lost ? -1 : locate(text, cursor, to);
+      if (at >= 0 && child.type === 'wiki' && child.meta.label) {
+        // What is shown is the alias, which somebody else may have written.
+        const shownText = child.meta.label, bar = source.indexOf('|', at + text.length), alias = bar < 0 ? -1 : source.indexOf(shownText, bar), close = source.indexOf(']]', at);
+        if (alias < 0 || alias + shownText.length > close) at = -1;
+        else { child.from = read(alias, alias + shownText.length).map(([a, b, mark]) => [b - a, mark]); cursor = close + 2; continue; }
+      }
       if (at < 0) { lost = true; child.from = [[text.length, fallback]]; continue; } // From here on the position is a guess.
       child.from = read(at, at + text.length).map(([a, b, mark]) => [b - a, mark]); cursor = at + text.length;
       if (child.type === 'wiki') cursor = Math.max(cursor, source.indexOf(']]', cursor) + 2);

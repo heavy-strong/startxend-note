@@ -123,9 +123,9 @@ const INLINE = /\*\(AI(?: 수정)?\s*·\s*([^)]*)\)\*\s*$/;
 const depth = line => (line.match(/^\s*((?:>\s?)*)/)[1].match(/>/g) ?? []).length;
 const DAY = /\d{4}-\d{2}-\d{2}/;
 /**
- * Marks written into the text itself: `authorship: ai|human`, `[!ai]` callouts and lines ending in
- * `*(AI · date)*`. Everything else is 출처 모름. `property: false` ignores the property,
- * `property: 'ai'` believes it only when it says AI.
+ * Marks written into the text itself: `authorship: ai`, `[!ai]` callouts and lines ending in
+ * `*(AI · date)*`. Everything else is 출처 모름, also with `authorship: human`: that word stays when
+ * others add text, and comes along when the file is copied. `property: false` ignores the property.
  */
 export function declared(text, { property = true } = {}) {
   const origins = {}; let runs = fill(text.length, UNKNOWN);
@@ -136,7 +136,6 @@ export function declared(text, { property = true } = {}) {
   const time = String(prop('ai_updated') ?? '').match(DAY)?.[0] ?? '';
   if (front.length < text.length) {
     if (value === 'ai') runs = paint(runs, [{ from: front.length, to: text.length, mark: 'a:' + add({ kind: 'ai', how: 'property', tool: [].concat(prop('ai_agents') ?? []).join(', '), time, text: text.slice(front.length) }) }]);
-    if (value === 'human' && property !== 'ai') runs = paint(runs, [{ from: front.length, to: text.length, mark: 'm:' + add({ kind: 'me', how: 'property' }) }]);
     if (value === 'ai') return { runs, origins };
   }
   const lines = text.split('\n'), masked = (' '.repeat(front.length) + maskCode(text.slice(front.length))).split('\n');
@@ -158,6 +157,9 @@ export function declared(text, { property = true } = {}) {
   }
   return { runs, origins };
 }
+
+/** Does the note itself say that a person wrote it? A reason to offer 내 글로 확정, no more. */
+export const claimsHuman = text => /^---[^\n]*\n(?:(?!---)[^\n]*\n)*?authorship:\s*["']?human/i.test(text) && frontmatter(text).props.some(([key, value]) => key.toLowerCase() === 'authorship' && String(value).toLowerCase() === 'human');
 
 // ── Records ────────────────────────────────────────────────────────────────
 export const VERSION = 1;
@@ -277,8 +279,8 @@ export function describe(mark, origins) {
 // ── The `authorship` property ──────────────────────────────────────────────
 /** The value other apps should see, or null when the note does not need one. */
 export function propertyFor(text, runs) {
-  const { count, total } = shares(text, runs), current = frontmatter(text).props.find(([key]) => key === 'authorship')?.[1];
-  if (!total || (current === undefined && !count.a) || (current !== undefined && !['ai', 'mixed', 'human', ''].includes(String(current).toLowerCase()))) return null;
+  const { count, total } = shares(text, runs), current = frontmatter(text).props.find(([key]) => key.toLowerCase() === 'authorship')?.[1];
+  if (!total || (current === undefined && !count.a) || (current !== undefined && (Array.isArray(current) || !['ai', 'mixed', 'human', ''].includes(String(current).toLowerCase())))) return null;
   return count.a === total ? 'ai' : count.m === total ? 'human' : 'mixed';
 }
 /** The one change that brings the property up to date, or null. */
@@ -286,9 +288,9 @@ export function propertyChange(text, runs) {
   const value = propertyFor(text, runs); if (!value) return null;
   const front = frontmatter(text);
   if (!front.length) return { from: 0, to: 0, insert: `---\nauthorship: ${value}\n---\n` };
-  const head = text.slice(0, front.length), line = head.match(/^authorship:[^\n]*$/m);
-  if (line) { const next = 'authorship: ' + value; return line[0].trim().toLowerCase() === next ? null : { from: line.index, to: line.index + line[0].length, insert: next }; }
-  if (front.props.some(([key]) => key === 'authorship')) return null; // Written in a way we do not rewrite.
+  const head = text.slice(0, front.length), line = head.match(/^(authorship:)([^\n]*)$/mi);
+  if (line) { const next = line[1] + ' ' + value; return line[2].trim().toLowerCase() === value ? null : { from: line.index, to: line.index + line[0].length, insert: next }; }
+  if (front.props.some(([key]) => key.toLowerCase() === 'authorship')) return null; // Written in a way we do not rewrite.
   const close = head.lastIndexOf('---');
   return { from: close, to: close, insert: `authorship: ${value}\n` };
 }
