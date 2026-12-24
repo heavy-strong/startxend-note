@@ -21,6 +21,7 @@ export class NoteStore {
     this.on = { text() {}, list() {}, status() {}, notice() {}, ...on };
     this.notes = []; this.folders = []; this.records = new Map(); this.queue = Promise.resolve(); this.count = 0;
     this.kept = []; // journal entries that could not be brought back yet
+    this.missed = []; this.retry = RETRY; // reports from outside that could not be taken in yet
     bridge.onChange(change => this.enqueue(() => this.external(change)).catch(error => this.on.status('error', error)));
   }
   enqueue(work) { const run = this.queue.then(work); this.queue = run.catch(() => {}); return run; }
@@ -36,7 +37,7 @@ export class NoteStore {
   async load() {
     const vault = await this.bridge.open();
     this.root = vault.root; this.name = vault.name; this.folders = vault.folders;
-    this.notes = []; this.kept = []; this.records.clear();
+    this.notes = []; this.kept = []; this.missed = []; this.records.clear();
     const starred = new Set(vault.starred.map(pathKey));
     for (const file of vault.notes) this.add(file).star = starred.has(pathKey(file.path));
     for (const item of vault.trash) this.add(item, { deleted: true });
@@ -53,9 +54,11 @@ export class NoteStore {
         else if (note.readonly) await this.keepCopy(note, entry.text, 'journal');
         else {
           const { text, conflict } = merge3(entry.base, entry.text, note.content);
-          // The file may have been saved after this entry was written; then the entry is the old text.
-          if (conflict && entry.at < note.updated) await this.keepCopy(note, entry.text, 'journal');
-          else { if (conflict) await this.keepCopy(note, note.content); note.content = text; }
+          // The entry can be older than the file: a deletion in it may have been undone and saved since. The
+          // times only decide which text becomes the note. What is on disk never goes away without a copy.
+          const unsure = conflict || removes(note.content, text);
+          if (unsure && entry.at < note.updated) await this.keepCopy(note, entry.text, 'journal');
+          else { if (unsure) await this.keepCopy(note, note.content, conflict ? 'conflict' : 'replaced'); note.content = text; }
         }
         count++;
       } catch (error) { this.kept.push(entry); this.on.status('error', error); }
@@ -171,9 +174,9 @@ export class NoteStore {
     }
     if (note.readonly && !late) {
       // The empty text shown meanwhile was never anybody's edit, so there is nothing to merge.
-      const ours = record.ours; record.ours = null;
-      this.accept(note, file); note.content = theirs; this.on.text(note, theirs);
+      const { ours } = record;
       if (ours !== null && removes(ours, theirs)) await this.keepCopy(note, ours, 'back');
+      record.ours = null; this.accept(note, file); note.content = theirs; this.on.text(note, theirs);
       return;
     }
     let ancestor = null;
@@ -182,7 +185,9 @@ export class NoteStore {
       if (late) { await this.keepCopy(note, theirs); return; }
       await this.keepCopy(note, note.content, 'back'); ancestor = record.base;
     }
-    ancestor ??= [...record.recent.map(item => item.text), record.base].reduce((best, text) => { const away = distance(text, theirs); return !best || away < best.away ? { text, away } : best; }, null).text;
+    // Whoever wrote into the replaced file cannot have seen the save that replaced it.
+    if (late && !record.recent.length) { await this.keepCopy(note, theirs); return; }
+    ancestor ??= [...record.recent.map(item => item.text), ...(late ? [] : [record.base])].reduce((best, text) => { const away = distance(text, theirs); return !best || away < best.away ? { text, away } : best; }, null).text;
     let merged = merge3(ancestor, note.content, theirs);
     // Repeating our last edit on their text must not take anything out of it silently.
     if (merged.conflict || (ancestor !== record.base && removes(theirs, merged.text))) {
@@ -216,7 +221,7 @@ export class NoteStore {
     const state = record.emptied = { hash: file.hash, settled: false, tries: 0 };
     setTimeout(() => {
       if (record.emptied !== state || this.records.get(note.id) !== record) return;
-      state.settled = true; this.on.notice(`다른 앱이 “${note.title}” 파일을 비웠습니다. 여기에는 이전 내용이 남아 있습니다. 노트를 고치면 다시 저장합니다.`);
+      state.settled = true; this.on.notice(`다른 앱이 “${note.title}” 파일을 비웠습니다. 여기에 남은 이전 내용은 앱을 닫으면 사라집니다. 남기려면 노트를 고쳐 저장하세요.`);
     }, EMPTY_WAIT).unref?.();
   }
   async keepCopy(note, text, reason = 'conflict') {
@@ -226,15 +231,35 @@ export class NoteStore {
     this.on.list(); this.on.notice({
       conflict: `같은 줄이 다른 앱에서도 바뀌었습니다. 그 내용을 “${copy.title}”에 따로 보관했습니다.`,
       back: `다른 앱이 이전 내용으로 되돌렸습니다. 되돌리기 전 내용을 “${copy.title}”에 따로 보관했습니다.`,
+      replaced: `지난번에 저장하지 못한 내용을 복구했습니다. 복구하기 전 내용은 “${copy.title}”에 따로 보관했습니다.`,
       journal: `지난번에 저장하지 못한 내용을 “${copy.title}”에 보관했습니다.`,
     }[reason]);
   }
+  /**
+   * Take in one report. If that fails, usually because a copy cannot be written, the others go on
+   * and this one is tried again: the file layer reports each version only once.
+   */
+  async take(file, { late = false, added = false, note = added ? this.exactly(file.path) : this.byPath(file.path) } = {}) {
+    try {
+      if (note) await this.absorb(note, file, { late });
+      else this.add(late ? await this.bridge.create(file.folder, file.title, file.text) : file);
+    } catch (error) {
+      if (!this.missed.length) this.on.status('error', error);
+      this.missed.push({ file, late, note });
+      this.missedTimer ??= setTimeout(() => { this.missedTimer = null; void this.enqueue(() => this.takeMissed()); }, this.retry);
+    }
+  }
+  async takeMissed() {
+    const list = this.missed; this.missed = [];
+    for (const { file, late, note } of list) if (!note || this.notes.includes(note)) await this.take(file, { late, note });
+    if (list.length && !this.missed.length) { this.on.list(); if (!this.hasUnsaved()) this.on.status('saved'); }
+  }
   async external({ changed = [], added = [], removed = [], renamed = [], late = [], folders = null }) {
     for (const { from, to } of renamed) { const note = this.byPath(from); if (note) { this.place(note, to); this.on.text(note, note.content); } }
-    if (renamed.length) await this.saveStars();
-    for (const file of late) { const note = this.byPath(file.path); if (note) await this.absorb(note, file, { late: true }); else this.add(await this.bridge.create(file.folder, file.title, file.text)); }
-    for (const file of changed) { const note = this.byPath(file.path); if (note) await this.absorb(note, file); else this.add(file); }
-    for (const file of added) { const note = this.exactly(file.path); if (note) await this.absorb(note, file); else this.add(file); }
+    if (renamed.length) await this.saveStars().catch(error => this.on.status('error', error));
+    for (const file of late) await this.take(file, { late: true });
+    for (const file of changed) await this.take(file);
+    for (const file of added) await this.take(file, { added: true });
     for (const path of removed) {
       const note = this.exactly(path);
       if (!note) continue;
@@ -271,7 +296,7 @@ export class NoteStore {
       this.requireFree(note);
       await this.saveNote(note);
       const result = await this.bridge.trash(note.path, this.record(note).hash);
-      if (result.conflict) { await this.absorb(note, result.file); throw new Error('방금 다른 앱에서 바뀐 노트라 옮기지 않았습니다. 내용을 확인해 주세요.'); }
+      if (result.conflict) { await this.take(result.file); throw new Error('방금 다른 앱에서 바뀐 노트라 옮기지 않았습니다. 내용을 확인해 주세요.'); }
       this.forget(note);
       if (result.item) this.add(result.item, { deleted: true });
       this.on.list();

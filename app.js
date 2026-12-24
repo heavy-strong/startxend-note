@@ -27,11 +27,14 @@ const journal = {
 let section = 'all', filter = '', sort = 'updated', view = 'grid', shown = PAGE, currentId = null, ready = false;
 let index = buildIndex([]);
 const store = new NoteStore(bridge, {
-  text(note, text) { if (note.id === currentId && $('#editor-dialog').open) showExternal(note, text); },
+  text(note, text) { if (note.id === currentId && $('#editor-dialog').open) showExternal(note, text); else refreshSoon(); },
   list() { index = buildIndex(active()); if ($('#editor-dialog').open) { refreshSide(); showPlace(); } else render(); },
   status(kind, error) { $('#save-status').textContent = { saving: '저장 중…', saved: '저장됨', error: '저장 실패' }[kind]; $('#save-status').title = error?.message ?? ''; if (kind === 'error') toast('저장하지 못했습니다. 잠시 후 다시 시도합니다. ' + message(error)); },
   notice: text => toast(text, 7000),
 }, { journal });
+/** Cards, search and backlinks also show text that another program changed. */
+let refreshTimer;
+const refreshSoon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => { index = buildIndex(active()); if ($('#editor-dialog').open) refreshSide(); else render(); }, 200); };
 const active = () => store.notes.filter(note => !note.deleted);
 const current = () => store.notes.find(note => note.id === currentId && !note.deleted);
 const lookup = target => resolve(index, target, current()).note;

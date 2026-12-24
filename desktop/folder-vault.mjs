@@ -190,7 +190,12 @@ export class FolderVault {
       clearTimeout(this.late.get(old)?.timer); this.late.delete(old);
       try {
         const found = this.readBytes(old);
-        if (found?.bytes?.length && hashOf(found.bytes) !== hash) this.onChange({ late: [this.describe(rel, found.bytes, found.stat)] });
+        if (found?.bytes?.length && hashOf(found.bytes) !== hash) {
+          // This text is in no note yet, so it stays in the history even if merging it fails.
+          const kept = path.join(this.ownFolder('history', localDay()), `늦은 쓰기 ${path.basename(old, '.old')}.md`);
+          fs.copyFileSync(old, kept, fs.constants.COPYFILE_EXCL); this.versions?.push({ file: kept, size: found.bytes.length });
+          this.onChange({ late: [this.describe(rel, found.bytes, found.stat)] });
+        }
         fs.rmSync(old, { force: true });
       } catch (error) { this.onError(error); }
     };
