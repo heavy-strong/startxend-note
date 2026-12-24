@@ -98,6 +98,7 @@ export class FolderVault {
     this.cleanTemp();
     this.watch(); // Before reading, so that a change during the scan is noticed.
     const { files, folders } = await this.list();
+    this.watchFolders(folders);
     const notes = [];
     let next = 0;
     await Promise.all(Array.from({ length: 32 }, async () => {
@@ -271,12 +272,23 @@ export class FolderVault {
 
   // ── Watching ─────────────────────────────────────────────────────────────
   watch() {
-    this.watcher = fs.watch(this.root, { recursive: true }, (_event, name) => {
+    this.watchers = new Map();
+    this.watchFolder('', process.platform !== 'linux');
+  }
+  /** Node's recursive watcher on Linux loses a file once it has been replaced, so there every folder gets its own. */
+  watchFolder(folder, recursive) {
+    const watcher = fs.watch(path.join(this.root, folder), { recursive }, (_event, name) => {
       if (name === null) this.rescan = true;
-      else { const rel = name.split(path.sep).join('/'); if (isHidden(rel)) return; this.pending.add(rel); }
+      else { const rel = path.join(folder, name).split(path.sep).join('/'); if (isHidden(rel)) return; this.pending.add(rel); }
       this.schedule();
     });
-    this.watcher.on('error', error => this.onError(error));
+    watcher.on('error', error => { if (recursive || !gone(error)) this.onError(error); });
+    this.watchers.set(folder, watcher);
+  }
+  watchFolders(folders) {
+    if (process.platform !== 'linux' || this.closed) return;
+    for (const [folder, watcher] of this.watchers) if (folder && !folders.includes(folder)) { watcher.close(); this.watchers.delete(folder); }
+    for (const folder of folders) if (!this.watchers.has(folder)) try { this.watchFolder(folder, false); this.rescan = true; } catch (error) { if (!gone(error)) this.onError(error); }
   }
   schedule(delay = 40) { this.timer ??= setTimeout(() => { this.timer = null; void this.check(); }, delay); }
   /** Look at the whole folder again, for example when the window gets focus. */
@@ -334,11 +346,13 @@ export class FolderVault {
       }
       for (const [rel] of missing) if (!fs.existsSync(path.join(this.root, rel))) { this.known.delete(rel); change.removed.push(rel); }
       change.folders = folders;
+      this.watchFolders(folders);
+      if (this.rescan) this.schedule(); // Files may have arrived in a new folder before it was watched.
     }
     if (change.changed.length || change.added.length || change.removed.length || change.renamed.length || change.folders) this.onChange(change);
   }
   async close() {
-    this.watcher?.close(); clearTimeout(this.timer);
+    this.watchers?.forEach(watcher => watcher.close()); clearTimeout(this.timer);
     for (const { finish } of [...this.late.values()]) finish();
     this.closed = true; await this.working;
   }
