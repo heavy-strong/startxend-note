@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { claimsHuman } from '../notes.js';
 import { decodeFile, encodeText } from '../shared/filetext.js';
 import { isHidden, pathKey, safeName, titleOf, folderOf, uniqueName } from '../shared/names.js';
 
@@ -127,6 +128,19 @@ export class FolderVault {
     fs.mkdirSync(path.dirname(next), { recursive: true, mode: 0o700 }); fs.renameSync(old, next);
     this.records.set(to, this.records.get(from)); this.records.delete(from); this.recordWork(() => this.watchRecords());
   }
+  /**
+   * Hashes of the notes that said `authorship: human` when this folder was opened for the first time. The
+   * list is never written again: text added since then would get in. Without the list there is no hint.
+   */
+  markFirst(notes) {
+    const file = this.inside('.folio/first-seen.json'), human = notes.filter(note => !note.readonly && claimsHuman(note.text)).map(note => [note, textHash(note.text)]);
+    if (!this.ownStat(file)) {
+      if (this.ownStat(path.join(this.own, 'authorship'))) return;
+      this.writeJson(file, { version: 1, hashes: [...new Set(human.map(([, hash]) => hash))].sort() });
+    }
+    const list = this.readJson(file)?.value, hashes = new Set(list?.version === 1 && Array.isArray(list.hashes) ? list.hashes : []);
+    for (const [note, hash] of human) if (hashes.has(hash)) note.first = true;
+  }
   /** Give each note its record. A record whose note was renamed while Folio was closed is found by its text. */
   async attachRecords(notes) {
     const top = path.join(this.own, 'authorship');
@@ -222,6 +236,7 @@ export class FolderVault {
         } catch (error) { if (!gone(error)) notes.push(this.unreadable(rel, error)); }
       }
     }));
+    this.recordWork(() => this.markFirst(notes));
     await this.attachRecords(notes).catch(error => this.onError(error));
     this.recordWork(() => this.watchRecords());
     this.ready = true;

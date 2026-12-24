@@ -106,11 +106,11 @@ const DAY = /\d{4}-\d{2}-\d{2}/;
 /**
  * Marks written into the text itself: `authorship: ai`, `[!ai]` callouts and lines ending in
  * `*(AI · date)*`. Everything else is 출처 모름, also with `authorship: human`: that word stays when
- * others add text, and comes along when the file is copied. The text only gets an origin that remembers the
- * word, so that it can be confirmed later without the text that came after it. `property: false`
- * ignores the property, `first: false` leaves out that origin.
+ * others add text, and comes along when the file is copied. With `first`, for text that was
+ * there when the folder was opened for the first time, it gets an origin that remembers the word, so that
+ * it can be confirmed later without the text that came after it. `property: false` ignores the property.
  */
-export function declared(text, { property = true, first = true } = {}) {
+export function declared(text, { property = true, first = false } = {}) {
   const origins = {}; let runs = fill(text.length, UNKNOWN);
   if (!/\[!ai\]|authorship|\(AI/i.test(text)) return { runs, origins };
   const add = origin => { const id = newId(); origins[id] = origin; return id; };

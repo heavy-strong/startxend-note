@@ -34,7 +34,7 @@ export class NoteStore {
     const note = { id: deleted ? file.id : 'n' + ++this.count, path: file.path, title: file.title, folder: file.folder, content: file.text, tags: [], star: false, created: file.created, updated: deleted ? file.deletedAt : file.updated, deleted, readonly: file.readonly };
     this.notes.push(note);
     // `base` is the text on disk as we last saw it; `recent` holds what our own saves replaced; `past` the hashes of all earlier versions.
-    this.records.set(note.id, { hash: file.hash, base: file.text, format: file.format, seq: file.seq ?? 0, recent: [], past: [], emptied: null, before: null, typedAt: 0, externalAt: 0, stored: file.record, marks: null, savedMarks: null });
+    this.records.set(note.id, { hash: file.hash, base: file.text, format: file.format, seq: file.seq ?? 0, recent: [], past: [], emptied: null, before: null, typedAt: 0, externalAt: 0, stored: file.record, first: file.first, marks: null, savedMarks: null });
     return note;
   }
   /** A note we just wrote together with its record. */
@@ -93,7 +93,7 @@ export class NoteStore {
     if (record.marks) return record.marks;
     const { stored } = record, text = note.content, known = stored && fromRecord(stored, stored.text ?? text);
     // Without a usable record the note's own marks count.
-    let marks = known ? follow(known, stored.text ?? text, text) : declared(text, { first: !stored });
+    let marks = known ? follow(known, stored.text ?? text, text) : declared(text, { first: !stored && record.first });
     if (known && marks !== known) marks = overlay(marks, declared(text, { property: false }));
     record.stored = stored && {};
     return record.marks = record.savedMarks = marks;

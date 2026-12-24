@@ -5,6 +5,8 @@ const unquote = text => text.trim().replace(/^(["'])(.*)\1$/, '$2');
 const TAG = /(^|[\s(])#([\p{L}\p{N}_/-]*[\p{L}_/-][\p{L}\p{N}_/-]*)/gu;
 const LINK = /(!?)\[\[([^\[\]|\n]+)(\|[^\[\]\n]*)?\]\]/g;
 
+/** Does the note say `authorship: human`? Only a hint: the word stays when others add text. */
+export const claimsHuman = text => /^---/.test(text) && /authorship/i.test(text) && String(frontmatter(text).props.find(([key]) => key.toLowerCase() === 'authorship')?.[1] ?? '').toLowerCase() === 'human';
 /** Properties at the top of a note. Reads the plain subset Obsidian writes: scalars and lists. */
 export function frontmatter(content) {
   const match = content.match(/^---[ \t]*\n(?:([\s\S]*?)\n)?---[ \t]*(?:\n|$)/);

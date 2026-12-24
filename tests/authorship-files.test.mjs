@@ -86,6 +86,25 @@ test('밖에서 바뀐 human 노트는 열지 않았어도 처음 글과 더한 
   store.confirm(store.notes, { claimed: true }); assert.match(shown(store, note('가')), /m:예전에 쓴 글\|u:\nAI가 더한 줄$/); await store.flush();
 });
 
+const claims = (store, title) => store.isClaimed(store.notes.find(note => note.title === title));
+test('폴더를 처음 열 때 human이던 글만 표시를 얻는다', async t => {
+  const root = tempFolder(t), old = '---\nauthorship: human\n---\n예전에 쓴 글', list = path.join(root, '.folio/first-seen.json'); put(root, '가.md', old); put(root, '나.md', old + ' 둘'); put(root, '다.md', '그냥 글'); put(root, '라.md', old + ' 셋'); let { store, vault, note } = await openStore(t, root);
+  const text = fs.readFileSync(list, 'utf8'); assert.equal(JSON.parse(text).hashes.length, 3); assert.doesNotMatch(text, /가|나|예전|human/); assert.ok(claims(store, '가')); assert.ok(!has(root, '가'));
+  // Nobody opened these notes. While Folio is closed an agent adds a line to one, one is renamed and one arrives.
+  await vault.close(); put(root, '가.md', old + '\nAI가 더한 줄'); fs.renameSync(path.join(root, '나.md'), path.join(root, '새 이름.md')); put(root, '새로 온 노트.md', old + ' 넷');
+  ({ store, vault, note } = await openStore(t, root)); assert.deepEqual(['가', '새 이름', '라', '새로 온 노트'].map(title => claims(store, title)), [false, true, true, false]); assert.equal(fs.readFileSync(list, 'utf8'), text);
+  assert.equal(store.confirm(store.notes, { claimed: true }).count, 2); assert.doesNotMatch(shown(store, note('가')), /m:/); assert.match(shown(store, note('새 이름')), /m:예전에 쓴 글 둘$/);
+  await store.flush(); put(root, '켜져 있을 때 온 노트.md', old + ' 다섯'); assert.ok(await until(() => note('켜져 있을 때 온 노트'))); assert.ok(!claims(store, '켜져 있을 때 온 노트'));
+  assert.equal(store.confirm([note('가')]).count, 1); await store.flush(); // The normal confirmation is still there.
+  // Without the list there is no hint, and a folder with records never gets a new one.
+  await vault.close(); fs.rmSync(list); put(root, '바.md', old + ' 여섯'); ({ store, vault, note } = await openStore(t, root)); assert.ok(!claims(store, '바')); assert.ok(!fs.existsSync(list));
+  await vault.close(); put(root, '.folio/first-seen.json', '{깨짐'); ({ store, vault, note } = await openStore(t, root)); assert.ok(!claims(store, '바')); assert.equal(get(root, '.folio/first-seen.json'), '{깨짐');
+});
+test('처음 본 글의 목록을 쓸 수 없어도 폴더는 열리고 표시는 없다', { skip: process.getuid?.() === 0 }, async t => {
+  const root = tempFolder(t), old = '---\nauthorship: human\n---\n예전에 쓴 글'; put(root, '가.md', old); fs.mkdirSync(path.join(root, '.folio')); fs.chmodSync(path.join(root, '.folio'), 0o500);
+  const { store, note } = await openStore(t, root); assert.equal(note('가').content, old); assert.ok(!claims(store, '가'));
+});
+
 const broken = { '읽기 전용': root => { const dir = path.join(root, '.folio/authorship'); fs.mkdirSync(dir, { recursive: true }); fs.chmodSync(dir, 0o500); return () => fs.chmodSync(dir, 0o700); }, '폴더 자리에 파일': root => { const dir = path.join(root, '.folio/authorship'); fs.rmSync(dir, { recursive: true, force: true }); put(root, '.folio/authorship', 'x'); return () => fs.rmSync(dir); }, '바로가기': (root, other) => { const dir = path.join(root, '.folio/authorship'); fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(path.join(root, '.folio'), { recursive: true }); fs.symlinkSync(other, dir); return () => fs.unlinkSync(dir); } };
 for (const [name, block] of Object.entries(broken)) test('P3: 기록을 쓸 수 없어도 노트는 저장·이동·휴지통·복원되고, 기록은 나중에 저장된다: ' + name, async t => {
   const root = tempFolder(t); put(root, '가.md', '글'); let list = []; const journal = { read: () => list, write: (_root, entries) => { list = JSON.parse(JSON.stringify(entries)); }, clear: () => { list = []; } };
