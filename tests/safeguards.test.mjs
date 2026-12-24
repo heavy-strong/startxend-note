@@ -101,6 +101,37 @@ test('M6: a journal older than the file does not replace the newer text', async 
   const root = tempFolder(t); put(root, '가.md', '최신 글'); const { note } = await openStore(t, root, { journal: memory([{ path: '가.md', base: '처음', text: '예전 글', at: Date.now() - 60_000 }]) });
   assert.equal(note('가').content, '최신 글'); assert.equal(get(root, '가.md'), '최신 글'); assert.ok(allText(root).includes('예전 글'));
 });
+const three = '첫 줄\n\n지웠다 되살린 줄\n\n가운데\n\n끝 줄', without = three.replace('지웠다 되살린 줄\n\n', '');
+for (const [name, disk, at] of [['the file is newer', three.replace('끝 줄', '끝 줄 고침'), -60_000], ['the clock was ahead', three.replace('끝 줄', '끝 줄 고침'), 3600_000], ['no time is known', three.replace('끝 줄', '끝 줄 고침'), null], ['nothing was saved after the undo', three, -60_000], ['the same, clock ahead', three, 3600_000]]) test('N1: recovery never removes text that is on disk without a copy: ' + name, async t => {
+  const root = tempFolder(t); put(root, '가.md', disk); const { recovered, notices, note } = await openStore(t, root, { journal: memory([{ path: '가.md', base: three, text: without, ...(at === null ? {} : { at: Date.now() + at }) }]) });
+  assert.equal(recovered, 1); assert.ok(files(root).some(name => get(root, name) === disk), allText(root)); assert.ok(files(root).some(name => !get(root, name).includes('되살린'))); assert.equal(notices.length, 1); if (at === -60_000) assert.equal(note('가').content, disk);
+});
+test('N1: recovery of added text makes no copy', async t => {
+  const root = tempFolder(t); put(root, '가.md', three + '\n밖'); await openStore(t, root, { journal: memory([{ path: '가.md', base: three, text: '안\n' + three, at: Date.now() + 1000 }]) }); assert.deepEqual(files(root), ['가.md']); assert.equal(get(root, '가.md'), '안\n' + three + '\n밖');
+});
+// ── N3, N5 ─────────────────────────────────────────────────────────────────
+test('N3: a copy that cannot be written holds back only its own note, and is tried again', async t => {
+  const root = tempFolder(t); for (const name of ['가', '나', '다']) put(root, name + '.md', '처음'); const { store, note, bridge, vault } = await openStore(t, root), { create } = bridge; store.retry = 300;
+  bridge.create = async () => { throw new Error('disk full'); }; store.edit(note('가'), '안에서 바꿈'); store.stopTimers();
+  for (const name of ['가', '나', '다']) put(root, name + '.md', '밖에서 바꿈 ' + name); put(root, '라.md', '새 글'); await vault.refresh();
+  assert.ok(await until(() => note('나').content === '밖에서 바꿈 나' && note('다').content === '밖에서 바꿈 다' && note('라'), 2000)); assert.equal(note('가').content, '안에서 바꿈'); assert.equal(get(root, '가.md'), '밖에서 바꿈 가');
+  bridge.create = create; assert.ok(await until(() => store.notes.some(item => item.title.includes('충돌') && item.content === '밖에서 바꿈 가'), 3000)); await store.flush(); assert.equal(get(root, '가.md'), '안에서 바꿈'); assert.equal(files(root).length, 5);
+});
+test('N3: a note without edits here takes the outside text once its copy can be written', async t => {
+  const root = tempFolder(t); put(root, '가.md', body); const { store, note, bridge } = await openStore(t, root), { create } = bridge; store.retry = 300; store.edit(note('가'), body + '\n실수'); await store.flush();
+  bridge.create = async () => { throw new Error('disk full'); }; put(root, '가.md', body); await sleep(500); assert.equal(note('가').content, body + '\n실수'); store.now = () => Date.now() + 7000; await store.move(note('가'), { title: '새 이름' }); store.now = Date.now; bridge.create = create;
+  assert.ok(await until(() => note('새 이름').content === body, 3000)); await store.flush(); assert.equal(get(root, '새 이름.md'), body); assert.ok(allText(root).includes('실수'));
+});
+test('a late text that replaces everything does not take the place of what was just saved', async t => {
+  const root = tempFolder(t); put(root, '가.md', body); const { store, note, notices } = await openStore(t, root), fd = fs.openSync(path.join(root, '가.md'), 'r+'); store.edit(note('가'), '안에서 다시 씀'); await store.flush();
+  const late = Buffer.from('늦게 쓴 완전히 다른 글입니다'); fs.ftruncateSync(fd); fs.writeSync(fd, late, 0, late.length, 0); fs.closeSync(fd); assert.ok(await until(() => allText(root).includes('늦게 쓴'), 4000)); await store.flush();
+  assert.equal(get(root, '가.md'), '안에서 다시 씀'); assert.ok(allText(root).includes(String(late))); assert.equal(notices.length, 1);
+});
+test('N5: text written late into a replaced file is kept in the history even if no copy can be made', async t => {
+  const root = tempFolder(t); put(root, '가.md', body); const { store, note, bridge } = await openStore(t, root); store.retry = 60_000; const fd = fs.openSync(path.join(root, '가.md'), 'r+'); store.edit(note('가'), '안에서 다시 씀'); await store.flush();
+  bridge.create = async () => { throw new Error('disk full'); }; const late = Buffer.from('늦게 쓴 완전히 다른 글입니다'); fs.ftruncateSync(fd); fs.writeSync(fd, late, 0, late.length, 0); fs.closeSync(fd); await sleep(2000); assert.equal(store.missed.length, 1);
+  const kept = fs.readdirSync(path.join(root, '.folio'), { recursive: true }).map(String).filter(name => name.startsWith('history') && name.endsWith('.md')).map(name => get(root, '.folio/' + name)); assert.ok(kept.includes(String(late)), kept.join('|'));
+});
 // ── M1, M3, M4, M5 ─────────────────────────────────────────────────────────
 test('M1: one note that cannot be written does not hold back the others', async t => {
   const root = tempFolder(t); for (const name of ['가', '나', '다']) put(root, name + '.md', name); const journal = memory(), { store, note, bridge } = await openStore(t, root, { journal });
