@@ -19,9 +19,9 @@ const HELP = `folio: AI 에이전트가 Folio 폴더의 노트를 읽고 쓰는 
   folio append <노트> --agent 이름 [--heading 제목]
                                           노트 끝이나 제목 아래에 더하기
   folio replace <노트> --agent 이름 --passage 파일
-                                          글자 그대로 준 글을 바꾸기. AI 글만 바꿉니다
+                                          글자 그대로 준 글을 바꾸기. AI가 쓴 기록이 있는 글만 바꿉니다
       --propose                           바꾸지 않고 그 문단 아래에 수정 제안 더하기
-      --replace-owner-text                AI 글이 아니어도 바꾸기. 사람이 시킨 경우에만 쓰세요
+      --replace-owner-text                그 밖의 글도 바꾸기. 사람이 시킨 경우에만 쓰세요
 
 쓸 글은 표준 입력이나 --text 파일로 줍니다. 노트는 폴더 기준 경로입니다(업무/회의).
   --agent 이름    claude, codex, cursor 등. 쓸 때 꼭 필요합니다
@@ -32,7 +32,7 @@ const HELP = `folio: AI 에이전트가 Folio 폴더의 노트를 읽고 쓰는 
 ${NOT_MINE}
 
 종료 코드: 0 성공, 1 오류, 2 잘못된 사용, 3 쓸 수 없는 폴더나 경로, 4 노트나 글을 찾지 못함,
-5 AI 글이 아니라서 거절, 6 저장하지 않은 글이 있어 쓰지 않음, 7 같은 이름의 노트가 있음,
+5 AI가 쓴 기록이 없는 글이라서 거절, 6 저장하지 않은 글이 있어 쓰지 않음, 7 같은 이름의 노트가 있음,
 8 썼지만 남았는지 확인하지 못함(다시 쓰기 전에 읽어 보세요), 9 읽을 수 없는 노트나 기록`;
 const LIMIT = 20 * 1024 * 1024, RESTING = 60_000;
 const OPTIONS = { read: ['kinds'], search: ['kind', 'limit'], status: [], create: ['agent', 'model', 'text'], append: ['agent', 'model', 'text', 'heading'], replace: ['agent', 'model', 'text', 'passage', 'propose', 'replace-owner-text'] };
@@ -124,8 +124,8 @@ async function write(folder, command, name, values) {
   if (command === 'replace' && !values.propose) {
     body = passageOf(raw);
     change = note => {
-      const range = find(note.text, passage), others = othersIn(note.text, note.marks.runs, range.from, range.to);
-      if (others.length && !values['replace-owner-text']) throw new Refused('owner-text', `바꾸려는 글에 AI가 쓰지 않은 글이 있어서 바꾸지 않았습니다(${others.map(kind => KINDS[kind]).join(', ')}). 원문은 그대로 두고, 같은 명령에 --propose를 더해 그 문단 아래에 수정 제안으로 남기세요.`, { kinds: others.map(kind => KINDS[kind]) });
+      const range = find(note.text, passage), others = othersIn(note.text, note.marks, range.from, range.to);
+      if (others.length && !values['replace-owner-text']) throw new Refused('owner-text', `${others.every(kind => kind === 'ai-unrecorded') ? '노트에는 AI 글로 표시되어 있지만 누가 썼는지 기록이 없는 글이라서 바꾸지 않았습니다. 사람이 고친 부분이 있을 수 있습니다.' : `바꾸려는 글에 AI가 썼다는 기록이 없는 글이 있어서 바꾸지 않았습니다(${others.join(', ')}).`} 원문은 그대로 두고, 같은 명령에 --propose를 더해 그 문단 아래에 수정 제안으로 남기세요.`, { kinds: others });
       const next = put(note, { ...range, insert: inCallout(note.text, range, body) }, who); if (unclosed(next.text) && !unclosed(note.text)) closed(next.text);
       return next;
     };

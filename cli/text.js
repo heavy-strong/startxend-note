@@ -1,5 +1,5 @@
 // Where the text of an agent goes in a note, and how the note says so itself. Pure functions.
-import { declared, each, fill, kindOf, propertyChange, propertyFor, splice, UNKNOWN } from '../authorship/core.js';
+import { declared, each, fill, kindOf, KINDS, originOf, propertyChange, propertyFor, splice, UNKNOWN } from '../authorship/core.js';
 import { frontmatter, info, norm } from '../notes.js';
 
 export class Refused extends Error { constructor(code, message, more = {}) { super(message); this.code = code; this.more = more; } }
@@ -61,8 +61,13 @@ export function find(text, passage) {
   if (next >= 0) throw new Refused('not-found', '같은 글이 여러 곳에 있습니다. 앞뒤 글까지 넣어 한 곳만 가리키게 해 주세요.', { lines: [at, next].map(from => text.slice(0, from).split('\n').length) });
   return { from: at, to: at + passage.length };
 }
-/** Kinds other than AI in a range. Spaces and line breaks belong to nobody. */
-export function othersIn(text, runs, from, to) { const found = new Set(); each(runs, from, to, (a, b, mark) => { if (kindOf(mark) !== 'a' && /\S/.test(text.slice(a, b))) found.add(kindOf(mark)); }); return [...found]; }
+/**
+ * What stands in the way of replacing a range. Spaces and line breaks belong to nobody. When only the note itself
+ * says AI (`authorship: ai`, `[!ai]`), the person may have edited it since, and nothing shows where.
+ */
+export function othersIn(text, { runs, origins }, from, to) {
+  const found = new Set(); each(runs, from, to, (a, b, mark) => { if (!/\S/.test(text.slice(a, b))) return; const how = origins[originOf(mark)]?.how; if (kindOf(mark) !== 'a') found.add(KINDS[kindOf(mark)]); else if (['property', 'callout', 'inline'].includes(how)) found.add('ai-unrecorded'); }); return [...found];
+}
 /** New lines inside an `[!ai]` callout stay in it. */
 export function inCallout(text, { from, to }, body) {
   const { runs, origins } = declared(text, { property: false }); let inside = false; each(runs, from, Math.max(to, from + 1), (_a, _b, mark) => { inside ||= origins[mark.slice(2)]?.how === 'callout'; });

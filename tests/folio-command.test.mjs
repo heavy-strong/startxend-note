@@ -81,6 +81,18 @@ test('내 글, 인용, 출처 모름에 닿는 교체는 거절하고 제안을 
   // Given word for word and allowed on purpose: the whole old version stays in the history, also on the second change of a day.
   ok(await write(root, ['replace', '가', '--passage', passage('내가 쓴 문장.'), '--replace-owner-text'], '바뀐 문장.')); assert.ok(!get(root, '가.md').includes('내가 쓴 문장.')); assert.ok(files(path.join(root, '.folio/history')).some(name => body(get(path.join(root, '.folio/history'), name)) === file)); assert.ok(!shown(root, '가').split('|').some(part => part.startsWith('m:') && part.includes('바뀐')));
 });
+test('노트의 표기만 AI라고 하는 글은 바꾸지 않는다: 사람이 고쳤는지 아무도 모른다', async t => {
+  const notes = { '속성.md': '---\nauthorship: ai\n---\n첫 문장. 고친 문장.\n', '콜아웃.md': '내 글\n\n> [!ai] 정리 · codex (2026-12-01)\n> 고친 문장.\n', '한 줄.md': '- 고친 문장. *(AI · 2026-12-01)*\n' }, root = folder(t, notes), passage = path.join(root, '.folio/p.txt'); fs.writeFileSync(passage, '고친 문장.');
+  for (const [name, text] of Object.entries(notes)) {
+    const result = await write(root, ['replace', name, '--passage', passage], '새 문장.'); assert.equal(result.code, 5, name); assert.deepEqual(result.json.kinds, ['ai-unrecorded']); assert.match(result.json.message, /기록이 없.*--propose/); assert.equal(get(root, name), text);
+    assert.match(ok(await folio(root, ['read', name, '--kinds'])).out, /⟦ai/); // Shown as before.
+  }
+  // A record that was only taken over from the marks does not know more.
+  ok(await write(root, ['append', '속성'], '더한 글.')); assert.equal((await write(root, ['replace', '속성', '--passage', passage], '새 문장.')).code, 5);
+  ok(await write(root, ['replace', '속성', '--passage', passage, '--propose'], '제안.')); assert.ok(get(root, '속성.md').includes('> 제안.')); ok(await write(root, ['replace', '콜아웃', '--passage', passage, '--replace-owner-text'], '새 문장.')); assert.ok(get(root, '콜아웃.md').includes('> 새 문장.'));
+  // Text of the command has a record of its own.
+  fs.writeFileSync(passage, '더한 글.'); ok(await write(root, ['replace', '속성', '--passage', passage], '바꾼 글.')); assert.ok(get(root, '속성.md').includes('바꾼 글.'));
+});
 test('내 글이라고 쓰거나 확정하는 방법이 없다', async t => {
   const root = folder(t, { '가.md': '글\n' });
   for (const args of [['confirm', '가'], ['append', '가', '--kind', 'me'], ['append', '가', '--me'], ['create', '나', '--kind', 'me']]) { const result = await write(root, args, '글'); assert.equal(result.code, 2); assert.match(result.out + result.err, /내 글/); }
