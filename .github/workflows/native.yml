@@ -1,0 +1,21 @@
+name: Native
+# macOS runners are scarce, so this runs only when the Swift app changes.
+on:
+  push:
+    branches: [main]
+    paths: ['Native/**', '!Native/**/*.md']
+  pull_request:
+    paths: ['Native/**', '!Native/**/*.md']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift test --package-path Native
