@@ -105,6 +105,13 @@ test('처음 본 글의 목록을 쓸 수 없어도 폴더는 열리고 표시�
   const { store, note } = await openStore(t, root); assert.equal(note('가').content, old); assert.ok(!claims(store, '가'));
 });
 
+const limited = limit => { let list = []; return { get list() { return list; }, limit, read: () => list, write(_root, entries) { const text = JSON.stringify(entries); if (text.length > this.limit) throw new Error('QuotaExceededError'); list = JSON.parse(text); }, clear: () => { list = []; } }; };
+test('임시 보관소가 모자라면 저장하지 않은 글을 먼저 보관하고, 보관하지 못한 기록은 그렇게 알린다', { skip: process.getuid?.() === 0 }, async t => {
+  const root = tempFolder(t), long = '합성 문장입니다. '.repeat(200); for (let i = 0; i < 60; i++) put(root, `n${i}.md`, long + i); put(root, '.folio/authorship/x', ''); fs.rmSync(path.join(root, '.folio/authorship/x')); fs.chmodSync(path.join(root, '.folio/authorship'), 0o500); t.after(() => { try { fs.chmodSync(path.join(root, '.folio/authorship'), 0o700); } catch { /* already removed */ } });
+  const journal = limited(200_000), { store, note, notices } = await openStore(t, root, { journal }); store.confirm(store.notes); await store.flush(); assert.equal(journal.list.length, 60); assert.doesNotMatch(JSON.stringify(journal.list), /합성/); assert.equal(notices.length, 1); assert.match(notices[0], /임시로 보관/);
+  journal.limit = 8000; store.edit(note('n5'), long + '5 새 글'); store.writeJournal(); assert.equal(journal.list[0].text, long + '5 새 글'); assert.ok(journal.list.length > 1 && journal.list.length < 60); assert.ok(!store.unprotected);
+  await store.flush(); assert.equal(notices.length, 2); assert.match(notices[1], /보관하지 못/); await store.flush(); assert.equal(notices.length, 2);
+});
 test('처음 본 글의 목록은 잃어버려도 다시 만들지 않는다', async t => {
   const root = tempFolder(t), old = '---\nauthorship: human\n---\n예전에 쓴 글', list = path.join(root, '.folio/first-seen.json'); put(root, '가.md', old); let { store, vault } = await openStore(t, root); assert.ok(claims(store, '가')); await vault.close(); fs.rmSync(list); put(root, '가.md', old + '\nAI가 더한 줄');
   ({ store, vault } = await openStore(t, root)); assert.ok(!claims(store, '가')); assert.ok(!fs.existsSync(list)); assert.ok(!fs.existsSync(path.join(root, '.folio/authorship')));

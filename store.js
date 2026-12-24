@@ -13,6 +13,14 @@ const EMPTY_WAIT = 3000;    // An emptied file is usually filled again well befo
 /** Does going from one text to the other lose anything? */
 const removes = (from, to) => changesBetween(from, to).some(change => change.to > change.from);
 
+/** Is it the same text? Only for our own journal; 53 bits and the length. */
+function quickHash(text) {
+  let a = 0xdeadbeef, b = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) { const code = text.charCodeAt(i); a = Math.imul(a ^ code, 2654435761); b = Math.imul(b ^ code, 1597334677); }
+  a = Math.imul(a ^ a >>> 16, 2246822507) ^ Math.imul(b ^ b >>> 13, 3266489909); b = Math.imul(b ^ b >>> 16, 2246822507) ^ Math.imul(a ^ a >>> 13, 3266489909);
+  return `${text.length}:${(4294967296 * (2097151 & b) + (a >>> 0)).toString(36)}`;
+}
+
 export class NoteStore {
   /**
    * `on.text(note, text)` – a note changed from outside; `on.list()` – notes came or went;
@@ -54,12 +62,17 @@ export class NoteStore {
   /** Edits that a crash or a failed save kept from the disk. */
   async recover() {
     let count = 0;
+    let hashes = null;
     for (const entry of this.journal?.read(this.root) ?? []) {
+      if (entry.hash) {
+        // Only the record was missing. The note may have another name now, and another one its old name.
+        hashes ??= new Map(this.notes.filter(note => !note.deleted && !note.readonly).map(note => [note, quickHash(note.content)]));
+        const same = [...hashes].filter(([, hash]) => hash === entry.hash).map(([note]) => note), found = same.find(note => note.path === entry.path), kept = found && fromRecord(entry.record, found.content);
+        if (kept) { this.setMarks(found, this.withDisk(kept, found.content, found)); this.schedule(); }
+        continue;
+      }
       const note = this.byPath(entry.path);
       const kept = entry.record && fromRecord(entry.record, entry.text);
-      const recordOnly = entry.text === entry.base; // Only the record was missing, so the file is right as it is.
-      if (recordOnly && (!note || note.readonly)) continue;
-      if (recordOnly && note.content !== entry.text) { if (kept) { const marks = this.marksOf(note); this.setMarks(note, adopt(marks, note.content, kept, entry.text)); this.schedule(); } continue; }
       if (note && !note.readonly && note.content === entry.text) { if (kept) { this.setMarks(note, this.withDisk(kept, entry.text, note)); this.schedule(); } continue; }
       try {
         if (!note) { const marks = kept ?? declared(entry.text); this.addWith(await this.bridge.create(...split(entry.path), entry.text, { record: toRecord(marks, entry.text) }), marks); }
@@ -171,10 +184,10 @@ export class NoteStore {
     const record = this.record(note); record.blocked = Boolean(recordFailed);
     if (!recordFailed) return true;
     if (record.marks === record.savedMarks) record.savedMarks = null;
-    if (!this.recordsFailing) { this.recordsFailing = true; this.on.notice('출처 기록을 저장하지 못했습니다. 노트 내용은 저장되며, 기록은 임시로 보관하고 저장될 때까지 다시 시도합니다.'); }
+    this.recordsFailing = true; // `writeJournal` tells it, when it is known whether the records are kept.
     this.recordTimer ??= setTimeout(() => {
       this.recordTimer = null;
-      void this.enqueue(async () => { for (const item of this.records.values()) item.blocked = false; await this.saveDirty(); if (!this.recordTimer) this.recordsFailing = false; }).catch(() => {});
+      void this.enqueue(async () => { for (const item of this.records.values()) item.blocked = false; await this.saveDirty(); if (!this.recordTimer) { this.recordsFailing = false; this.recordsTold = null; } }).catch(() => {});
     }, this.recordRetry);
     return false;
   }
@@ -222,10 +235,23 @@ export class NoteStore {
     const error = new Error(`“${note.title}”${failed.size > 1 ? ` 외 ${failed.size - 1}개` : ''}: ${cause.message}${this.unprotected ? ' 임시 보관도 하지 못했습니다. 저장될 때까지 창을 닫지 마세요.' : ''}`, { cause });
     this.on.status('error', error); this.stopTimers(); this.timer = setTimeout(() => this.schedule(0), RETRY); throw error;
   }
-  /** Remember unsaved text outside the files. Synchronous, so it also works while the page closes. */
+  /**
+   * Remember outside the files what is not in them yet: first the text, then the records, of which the text is
+   * already saved. Synchronous, so it also works while the page closes.
+   */
   writeJournal() {
-    const dirty = this.notes.filter(note => this.isDirty(note) || this.marksDirty(note)).map(note => ({ path: note.path, base: this.record(note).base, text: note.content, at: this.now(), record: { ...toRecord(this.marksOf(note), note.content), text: undefined } }));
-    try { this.journal?.write(this.root, [...this.kept, ...dirty]); this.unprotected = false; } catch { this.unprotected = true; }
+    const record = note => ({ ...toRecord(this.marksOf(note), note.content), text: undefined }), texts = [...this.kept, ...this.notes.filter(note => this.isDirty(note)).map(note => ({ path: note.path, base: this.record(note).base, text: note.content, at: this.now(), record: record(note) }))];
+    const records = this.notes.filter(note => !this.isDirty(note) && this.marksDirty(note)).map(note => ({ path: note.path, hash: quickHash(note.content), record: record(note) }));
+    let count = records.length; const write = () => { try { this.journal?.write(this.root, [...texts, ...records.slice(0, count)]); return true; } catch { return false; } };
+    this.unprotected = false; while (!write()) { if (!count) { this.unprotected = true; break; } count = count >> 1; }
+    this.recordsKept = !this.unprotected && count === records.length; this.tellRecords();
+  }
+  /** Said once, and once more if it gets worse. */
+  tellRecords() {
+    if (!this.recordsFailing) { this.recordsTold = null; return; }
+    if (this.recordsTold === 'lost' || (this.recordsTold && this.recordsKept)) return;
+    this.recordsTold = this.recordsKept ? 'kept' : 'lost';
+    this.on.notice(`출처 기록을 저장하지 못했습니다. 노트 내용은 저장되며, ${this.recordsKept ? '기록은 임시로 보관하고 저장될 때까지 다시 시도합니다.' : '저장될 때까지 다시 시도합니다. 임시 보관소가 모자라 일부 기록은 보관하지 못했습니다. 기록이 저장되기 전에 앱을 닫으면 그 부분은 출처 모름이 됩니다.'}`);
   }
   /** All text is on disk, except entries that could not be brought back at the start. Records may still wait. */
   settleJournal() { if (this.kept.length || this.notes.some(note => this.marksDirty(note))) this.writeJournal(); else this.journal?.clear(this.root); }
@@ -400,7 +426,7 @@ export class NoteStore {
 
   // ── Files ────────────────────────────────────────────────────────────────
   create(folder, title, text = '', { created, updated } = {}, marks = declared(text)) {
-    return this.enqueue(async () => { const note = this.addWith(await this.bridge.create(folder, title, text, { created, updated, record: text ? toRecord(marks, text) : undefined }), marks); this.on.list(); return note; });
+    return this.enqueue(async () => { const note = this.addWith(await this.bridge.create(folder, title, text, { created, updated, record: text ? toRecord(marks, text) : undefined }), marks); if (this.record(note).blocked) this.settleJournal(); this.on.list(); return note; });
   }
   /** Rename and/or move. Pass null to keep either part. */
   move(note, { title = null, folder = null }) {
