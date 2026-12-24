@@ -78,6 +78,8 @@ export function edits(before, after) {
     // The line diff may have cut an emoji in half.
     if (isLow(before.charCodeAt(from)) && from) { from--; insert = before[from] + insert; }
     if (isLow(before.charCodeAt(to))) { insert += before[to]; to++; }
+    const { head, tail } = shared(before.slice(from, to), insert);
+    from += head; to -= tail; insert = insert.slice(head, insert.length - tail);
     const old = before.slice(from, to), result = []; let a = 0, b = 0;
     for (const same of [...common(old, insert), { a: old.length, b: insert.length, length: 0 }]) {
       if (same.a > a || same.b > b) result.push({ from: from + a, to: from + same.a, insert: insert.slice(b, same.b) });
