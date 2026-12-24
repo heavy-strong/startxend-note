@@ -20,6 +20,7 @@ function moveNew(from, to) {
     fs.renameSync(from, to);
   }
 }
+const OWN_TEMP = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(\.old)?$/;
 const gone = error => ['ENOENT', 'ENOTDIR'].includes(error.code);
 const localDay = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 
@@ -34,6 +35,7 @@ export class FolderVault {
     this.own = path.join(this.root, '.folio');
     this.temp = path.join(this.own, 'tmp');
     this.onChange = onChange; this.onError = onError; this.discard = discard;
+    this.seq = 0; // Counts readings and writes, so that a report overtaken by a newer one can be recognised.
     this.known = new Map(); // relative path → { hash, ino, stamp }
     this.pending = new Set(); this.rescan = false; this.timer = null; this.working = null;
     this.late = new Map(); // links to replaced files that another program may still be writing
@@ -55,7 +57,25 @@ export class FolderVault {
     if (fs.lstatSync(full, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('바로가기 파일은 편집할 수 없습니다.');
     return full;
   }
-  ownFolder(...parts) { const dir = path.join(this.own, ...parts); fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); return dir; }
+  /**
+   * A folder of our own below `.folio`. A vault can come from anywhere, so a link in its place
+   * is refused: otherwise we would write to, or clean up, a folder somewhere else.
+   */
+  ownFolder(...parts) {
+    let dir = this.own;
+    for (const part of ['', ...parts]) {
+      dir = path.join(dir, part);
+      if (!this.ownStat(dir)) fs.mkdirSync(dir, { mode: 0o700 });
+      else if (!fs.lstatSync(dir).isDirectory()) throw new Error('.folio 안에 폴더가 아닌 항목이 있습니다.');
+    }
+    return dir;
+  }
+  ownStat(file) {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (stat?.isSymbolicLink()) throw new Error(`이 폴더의 ${path.relative(this.root, file)} 항목이 다른 곳을 가리키는 바로가기라서 사용하지 않았습니다.`);
+    return stat;
+  }
+  checkOwn() { if (this.ownStat(this.own)) for (const name of fs.readdirSync(this.own)) this.ownStat(path.join(this.own, name)); }
 
   // ── Reading ──────────────────────────────────────────────────────────────
   static stamp(stat) { return `${stat.ino}:${stat.size}:${stat.mtimeMs}`; }
@@ -74,10 +94,13 @@ export class FolderVault {
     return {
       path: rel, title: titleOf(rel), folder: folderOf(rel), text: decoded?.text ?? '', hash: bytes ? hashOf(bytes) : FolderVault.stamp(stat),
       created: Math.min(stat.birthtimeMs || stat.mtimeMs, stat.mtimeMs), updated: stat.mtimeMs,
+      // Byte order mark and line ending, for the case that the file has to be written again.
+      format: decoded ? (decoded.raw.startsWith('\ufeff') ? '\ufeff' : '') + (decoded.raw.match(/\r\n?/)?.[0] ?? '') : '',
       readonly: decoded ? '' : bytes ? 'UTF-8이 아닌 파일이라 내용을 표시하거나 바꾸지 않습니다.' : '20MB가 넘는 파일이라 열지 않습니다.',
     };
   }
-  remember(rel, file, stat) { this.known.set(rel, { hash: file.hash, ino: stat.ino, stamp: FolderVault.stamp(stat) }); return file; }
+  unreadable(rel, error) { this.known.set(rel, { hash: '', ino: null, stamp: '' }); return { path: rel, title: titleOf(rel), folder: folderOf(rel), text: '', hash: '', created: 0, updated: 0, format: '', readonly: `읽지 못했습니다: ${error.message}` }; }
+  remember(rel, file, stat) { this.known.set(rel, { hash: file.hash, ino: stat.ino, stamp: FolderVault.stamp(stat) }); file.seq = ++this.seq; return file; }
   read(rel) { const found = this.readBytes(this.file(rel)); return found && this.remember(rel, this.describe(rel, found.bytes, found.stat), found.stat); }
   async list() {
     const files = [], folders = [];
@@ -95,6 +118,7 @@ export class FolderVault {
     return { files: files.sort(), folders: folders.sort() };
   }
   async open() {
+    this.checkOwn();
     this.cleanTemp();
     this.watch(); // Before reading, so that a change during the scan is noticed.
     const { files, folders } = await this.list();
@@ -108,7 +132,7 @@ export class FolderVault {
           const full = path.join(this.root, rel), stat = await fs.promises.stat(full);
           const bytes = stat.size > MAX_NOTE ? null : await fs.promises.readFile(full);
           notes.push(this.remember(rel, this.describe(rel, bytes, stat), stat));
-        } catch (error) { if (!gone(error)) notes.push({ path: rel, title: titleOf(rel), folder: folderOf(rel), text: '', hash: '', created: 0, updated: 0, readonly: `읽지 못했습니다: ${error.message}` }); }
+        } catch (error) { if (!gone(error)) notes.push(this.unreadable(rel, error)); }
       }
     }));
     this.ready = true;
@@ -126,7 +150,7 @@ export class FolderVault {
     const current = this.readSettled(full, baseHash);
     if (!current) return { missing: true };
     const before = this.describe(rel, current.bytes, current.stat);
-    if (before.hash !== baseHash) return { conflict: true, file: this.remember(rel, before, current.stat) };
+    if (before.hash !== baseHash) return { conflict: true, file: this.outside(rel, before, current) };
     if (before.readonly) throw new Error(before.readonly);
     const { raw } = decodeFile(current.bytes);
     const bytes = Buffer.from(encodeText(raw, text), 'utf8');
@@ -139,19 +163,18 @@ export class FolderVault {
       this.fill(temp, bytes, current.stat.birthtime);
       const check = this.readSettled(full, before.hash);
       if (!check) return { missing: true };
-      if (!check.bytes?.equals(current.bytes)) return { conflict: true, file: this.remember(rel, this.describe(rel, check.bytes, check.stat), check.stat) };
+      if (!check.bytes?.equals(current.bytes)) return { conflict: true, file: this.outside(rel, this.describe(rel, check.bytes, check.stat), check) };
       try { fs.linkSync(full, old); } catch (error) { if (!noLinks(error)) throw error; }
       fs.renameSync(temp, full);
     } finally { fs.rmSync(temp, { force: true }); }
     this.watchLateWrite(rel, old, before.hash);
     const stat = fs.statSync(full);
-    this.remember(rel, { hash: hashOf(bytes) }, stat);
-    return { hash: hashOf(bytes), updated: stat.mtimeMs };
+    return { ...this.remember(rel, { hash: hashOf(bytes) }, stat), updated: stat.mtimeMs };
   }
   /** Write and sync a temporary file, keeping the creation date that other apps sort by. */
   fill(temp, bytes, created, modified = new Date()) {
     const fd = fs.openSync(temp, 'r+');
-    try { fs.ftruncateSync(fd); fs.writeSync(fd, bytes, 0, bytes.length, 0); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    try { fs.ftruncateSync(fd); fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     // On macOS an earlier modification time also moves the creation time back.
     if (created) fs.utimesSync(temp, created, created);
     fs.utimesSync(temp, modified, modified);
@@ -172,7 +195,7 @@ export class FolderVault {
     this.late.set(old, { finish, timer: setTimeout(finish, LATE_WRITE_MS) });
   }
   /** Add a note without ever replacing an existing file. */
-  create(folder, title, text, { created, updated } = {}) {
+  create(folder, title, text, { created, updated, format = '' } = {}) {
     if (folder) this.mkdir(folder);
     const taken = this.namesIn(folder);
     for (;;) {
@@ -181,7 +204,7 @@ export class FolderVault {
       const full = this.file(rel), temp = path.join(this.ownFolder('tmp'), randomUUID());
       try {
         fs.writeFileSync(temp, '', { flag: 'wx', mode: 0o644 });
-        this.fill(temp, Buffer.from(text, 'utf8'), created && new Date(created), updated ? new Date(updated) : undefined);
+        this.fill(temp, Buffer.from(encodeText(format, text), 'utf8'), created && new Date(created), updated ? new Date(updated) : undefined);
         moveNew(temp, full); // Fails if the name was taken meanwhile.
       } catch (error) { if (error.code !== 'EEXIST') throw error; taken.add(pathKey(name + '.md')); continue; }
       finally { fs.rmSync(temp, { force: true }); }
@@ -201,7 +224,9 @@ export class FolderVault {
     const to = this.file(target);
     if (target === rel) return { path: rel };
     if (folder) this.mkdir(folder);
-    if (pathKey(target) === pathKey(rel)) fs.renameSync(from, to); // Only case or Unicode form differs.
+    // On most disks a name that differs only in case or Unicode form is this very file. On others it can be another note.
+    const there = fs.lstatSync(to, { bigint: true, throwIfNoEntry: false }), here = there && fs.lstatSync(from, { bigint: true, throwIfNoEntry: false });
+    if (here && there.ino === here.ino && there.dev === here.dev && pathKey(target) === pathKey(rel)) fs.renameSync(from, to);
     else {
       try { moveNew(from, to); } catch (error) { throw error.code === 'EEXIST' ? new Error('같은 이름의 노트가 이미 있습니다.') : gone(error) ? new Error('파일을 찾을 수 없습니다.') : error; }
     }
@@ -217,29 +242,46 @@ export class FolderVault {
     try {
       const target = path.join(this.own, 'history', localDay(), rel);
       if (fs.existsSync(target)) return;
-      fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+      this.ownFolder('history', localDay(), ...folderOf(rel).split('/').filter(Boolean));
       fs.writeFileSync(target, bytes, { flag: 'wx', mode: 0o600 });
+      this.versions?.push({ file: target, size: bytes.length });
       if (this.prunedOn === localDay()) return;
       this.prunedOn = localDay();
       const days = fs.readdirSync(path.join(this.own, 'history')).filter(name => /^\d{4}-\d{2}-\d{2}$/.test(name)).sort();
       for (const day of days.slice(0, -HISTORY_DAYS)) fs.rmSync(path.join(this.own, 'history', day), { recursive: true, force: true });
+      this.versions = null;
     } catch (error) { this.onError(error); } // Saving the note matters more.
   }
+  /**
+   * Is this exactly a version from the history? Then somebody put it back on purpose, however
+   * much it looks like the text before our last save.
+   */
+  inHistory(bytes) {
+    if (!this.versions) {
+      this.versions = [];
+      const walk = dir => { for (const entry of fs.readdirSync(dir, { withFileTypes: true })) { const file = path.join(dir, entry.name); if (entry.isDirectory()) walk(file); else if (entry.isFile()) this.versions.push({ file, size: fs.statSync(file).size }); } };
+      try { if (this.ownStat(this.own) && this.ownStat(path.join(this.own, 'history'))) walk(path.join(this.own, 'history')); } catch (error) { this.onError(error); }
+    }
+    return this.versions.some(({ file, size }) => { if (size !== bytes.length) return false; try { return fs.readFileSync(file).equals(bytes); } catch { return false; } });
+  }
+  /** A version somebody else wrote, ready to be reported. */
+  outside(rel, file, { bytes, stat }) { return this.remember(rel, { ...file, earlier: Boolean(bytes?.length) && this.inHistory(bytes) }, stat); }
   /** Move a note to Folio's trash, unless it changed since the caller read it. */
   trash(rel, baseHash) {
     const current = this.readSettled(this.file(rel), baseHash);
     if (!current) return { missing: true };
     const file = this.describe(rel, current.bytes, current.stat);
-    if (file.hash !== baseHash) return { conflict: true, file: this.remember(rel, file, current.stat) };
+    if (file.hash !== baseHash) return { conflict: true, file: this.outside(rel, file, current) };
     const id = randomUUID(), dir = this.ownFolder('trash');
     fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify({ path: rel, deletedAt: Date.now() }), { mode: 0o600 });
     fs.renameSync(this.file(rel), path.join(dir, id + '.md'));
     this.known.delete(rel);
     return { item: { ...file, id, deletedAt: Date.now() } };
   }
-  trashFile(id, extension) { if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error('휴지통 항목이 올바르지 않습니다.'); return path.join(this.own, 'trash', id + extension); }
+  trashFile(id, extension) { if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error('휴지통 항목이 올바르지 않습니다.'); return path.join(this.ownFolder('trash'), id + extension); }
   listTrash() {
     let names; try { names = fs.readdirSync(path.join(this.own, 'trash')); } catch { return []; }
+    names = names.filter(name => ['.json', '.md'].every(end => fs.lstatSync(path.join(this.own, 'trash', name.replace(/\.json$/, end)), { throwIfNoEntry: false })?.isFile()));
     return names.filter(name => name.endsWith('.json')).flatMap(name => {
       try {
         const id = name.slice(0, -5), meta = JSON.parse(fs.readFileSync(this.trashFile(id, '.json'), 'utf8')), found = this.readBytes(this.trashFile(id, '.md'));
@@ -260,14 +302,18 @@ export class FolderVault {
     return this.read(rel);
   }
   async purge(id) { await this.discard(this.trashFile(id, '.md')); fs.rmSync(this.trashFile(id, '.json'), { force: true }); }
-  readState() { try { const state = JSON.parse(fs.readFileSync(path.join(this.own, 'state.json'), 'utf8')); return { ...state, starred: Array.isArray(state.starred) ? state.starred.filter(item => typeof item === 'string') : [] }; } catch { return { starred: [] }; } }
+  readState() { try { this.ownStat(path.join(this.own, 'state.json')); const state = JSON.parse(fs.readFileSync(path.join(this.own, 'state.json'), 'utf8')); return { ...state, starred: Array.isArray(state.starred) ? state.starred.filter(item => typeof item === 'string') : [] }; } catch { return { starred: [] }; } }
   setStarred(starred) {
     const temp = path.join(this.ownFolder('tmp'), randomUUID());
     fs.writeFileSync(temp, JSON.stringify({ ...this.readState(), version: 1, starred }, null, 2), { mode: 0o600 });
-    fs.renameSync(temp, path.join(this.own, 'state.json'));
+    fs.renameSync(temp, path.join(this.own, 'state.json')); // Replaces a link, never what it points to.
   }
   cleanTemp() {
-    try { for (const name of fs.readdirSync(this.temp)) { const file = path.join(this.temp, name); if (Date.now() - fs.statSync(file).ctimeMs > 60_000) fs.rmSync(file, { force: true }); } } catch { /* Nothing to clean. */ }
+    if (!this.ownStat(this.own) || !this.ownStat(this.temp)) return;
+    for (const name of fs.readdirSync(this.temp)) {
+      const file = path.join(this.temp, name), stat = OWN_TEMP.test(name) && fs.lstatSync(file, { throwIfNoEntry: false });
+      if (stat && stat.isFile() && Date.now() - stat.ctimeMs > 60_000) fs.rmSync(file, { force: true });
+    }
   }
 
   // ── Watching ─────────────────────────────────────────────────────────────
@@ -301,26 +347,29 @@ export class FolderVault {
   async changed(rel) {
     const known = this.known.get(rel);
     for (let attempt = 0; ; attempt++) {
+      const now = fs.statSync(path.join(this.root, rel), { throwIfNoEntry: false });
+      if (now && known?.stamp === FolderVault.stamp(now)) return null; // Without reading: iCloud may have to download it.
       const found = this.readBytes(path.join(this.root, rel));
       if (!found) return null;
-      if (known?.stamp === FolderVault.stamp(found.stat)) return null;
       const file = this.describe(rel, found.bytes, found.stat);
       if (known !== this.known.get(rel)) return null; // Saved by us meanwhile; its own event follows.
       if (file.hash === known?.hash) { this.remember(rel, file, found.stat); return null; }
       const after = fs.statSync(path.join(this.root, rel), { throwIfNoEntry: false });
       // Obsidian empties a file before writing it, so an empty one is only believed after a while.
       const settled = after && FolderVault.stamp(after) === FolderVault.stamp(found.stat) && (found.stat.size > 0 || attempt >= 4);
-      if (settled || attempt >= 20) return this.remember(rel, file, found.stat);
+      if (settled || attempt >= 20) return this.outside(rel, file, found);
       await sleep(attempt < 4 ? 40 : 100);
     }
   }
+  /** One file that cannot be read must not hide what happened to the others. */
+  async attempt(rel, work) { try { return await work(); } catch (error) { if (!gone(error)) this.onError(error); return null; } }
   async collect() {
     const names = [...this.pending]; this.pending.clear();
     let scan = this.rescan; this.rescan = false;
     const everything = scan;
     const change = { changed: [], added: [], removed: [], renamed: [], folders: null };
     for (const rel of names) {
-      if (this.known.has(rel) && fs.existsSync(path.join(this.root, rel))) { const file = await this.changed(rel); if (file) change.changed.push(file); }
+      if (this.known.has(rel) && fs.existsSync(path.join(this.root, rel))) { const file = await this.attempt(rel, () => this.changed(rel)); if (file) change.changed.push(file); }
       else scan = true;
     }
     if (scan) {
@@ -330,8 +379,9 @@ export class FolderVault {
       const present = new Set(files);
       const missing = [...this.known].filter(([rel]) => !present.has(rel));
       for (const rel of files) {
-        if (this.known.has(rel)) { if (everything) { const file = await this.changed(rel); if (file) change.changed.push(file); } continue; }
-        const found = this.readBytes(path.join(this.root, rel));
+        if (this.known.has(rel)) { if (everything) { const file = await this.attempt(rel, () => this.changed(rel)); if (file) change.changed.push(file); } continue; }
+        let found;
+        try { found = this.readBytes(path.join(this.root, rel)); } catch (error) { this.onError(error); change.added.push(this.unreadable(rel, error)); continue; }
         if (!found) continue;
         const file = this.describe(rel, found.bytes, found.stat);
         const at = missing.findIndex(([, known]) => known.ino === found.stat.ino);

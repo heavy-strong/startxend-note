@@ -20,7 +20,7 @@ const PAGE = 120; // Cards drawn at once
 const journalKey = root => 'folio-journal-v3:' + root;
 const journal = {
   read(root) { try { return JSON.parse(localStorage.getItem(journalKey(root))) ?? []; } catch { return []; } },
-  write(root, entries) { try { localStorage.setItem(journalKey(root), JSON.stringify(entries)); } catch { /* Too large; the file itself is what counts. */ } },
+  write(root, entries) { localStorage.setItem(journalKey(root), JSON.stringify(entries)); } /* Throws when full; the store then says so if the file cannot be written either. */,
   clear(root) { localStorage.removeItem(journalKey(root)); },
 };
 
@@ -35,7 +35,7 @@ const store = new NoteStore(bridge, {
 const active = () => store.notes.filter(note => !note.deleted);
 const current = () => store.notes.find(note => note.id === currentId && !note.deleted);
 const lookup = target => resolve(index, target, current()).note;
-const message = error => String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+const message = error => String(error?.message ?? error).replace(/Error invoking remote method '[^']+': (Error: )?/, '');
 
 // A popover shares the top layer with modal dialogs, so messages stay visible above the editor.
 function toast(text, time = 3500) { const el = $('#toast'); el.textContent = text; if (el.matches(':popover-open')) el.hidePopover(); el.showPopover(); clearTimeout(toast.timer); toast.timer = setTimeout(() => el.hidePopover(), time); }
@@ -125,7 +125,7 @@ function showExternal(note, text) {
   if (text === null) { currentId = null; $('#editor-dialog').close(); toast(`“${note.title}” 노트가 다른 앱에서 삭제되었습니다.`); return; }
   editor.external(text); showPlace(); schedulePreview(); updateLock();
 }
-async function openNote(id, { heading = '', step = null, from = 0, to = from } = {}) {
+async function openNote(id, { heading = '', step = null, from, to } = {}) {
   const note = store.notes.find(item => item.id === id); if (!note || note.deleted) return;
   const dialog = $('#editor-dialog'), previous = dialog.open ? currentId : null;
   if (previous && previous !== id) { await commitTitle(); if (!step) { trail.back.push(previous); trail.forward.length = 0; } }
@@ -232,7 +232,7 @@ async function showVaults() {
   $('#vault-close').hidden = !ready; if (!$('#vault-dialog').open) $('#vault-dialog').showModal();
 }
 /** A reload gives every part of the page a clean start on the new folder. */
-async function switchVault(work) { await attempt(async () => { if (ready) { await commitTitle(); await store.flush(); } const result = await work(); if (!result) return; if (result.target) sessionStorage.setItem('folio-notice', `노트 ${result.notes}개를 새 폴더로 옮겼습니다. 기존 파일은 백업으로 그대로 두었습니다.`); sessionStorage.removeItem('folio-ui'); location.reload(); }); }
+async function switchVault(work) { await attempt(async () => { if (ready) { await commitTitle(); await store.flush(); } const result = await work(); if (!result) return; if (result.target) sessionStorage.setItem('folio-notice', `노트 ${result.notes}개를 새 폴더로 옮겼습니다. ${result.cleaned ? `글자가 깨진 노트 ${result.cleaned}개는 그 글자만 �로 바꾸거나 뺐습니다. ` : ''}기존 파일은 백업으로 그대로 두었습니다.`); sessionStorage.removeItem('folio-ui'); location.reload(); }); }
 async function importFiles(files) {
   let count = 0;
   for (const file of files) {

@@ -85,7 +85,8 @@ rules.wiki = (tokens, i, _options, env) => {
   const { embed, target, label } = tokens[i].meta;
   if (embed && /\.(png|jpe?g|gif|svg|webp|bmp|avif|pdf|mp[34]|m4a|wav|webm|mov|canvas|excalidraw)$/i.test(target)) return `<span class="missing-file">▧ ${esc(target)} · 첨부파일은 아직 표시하지 않습니다</span>`;
   const known = env.lookup?.(target);
-  if (embed && known && env.depth < 2) return `<div class="embed"><button class="wiki-link" data-link="${esc(target)}">${esc(label || target)}</button>${render(known.content, { ...env, depth: env.depth + 1, embedded: true })}</div>`;
+  // Each note once per branch and a limit in total: notes can include themselves or each other hundreds of times.
+  if (embed && known && env.depth < 2 && !env.chain.includes(known.content) && env.embeds.count++ < 200) return `<div class="embed"><button class="wiki-link" data-link="${esc(target)}">${esc(label || target)}</button>${render(known.content, { ...env, depth: env.depth + 1, embedded: true, chain: [...env.chain, known.content] })}</div>`;
   return `<button class="wiki-link${env.lookup && !known ? ' unresolved' : ''}" data-link="${esc(target)}">${esc(label || target.replace(/^#/, '').replaceAll('#', ' › '))}</button>`;
 };
 
@@ -97,4 +98,4 @@ function render(source, env) {
   return props + md.render(body, { ...env, offset: front.lines });
 }
 /** `lookup(target)` returns `{ content }` for an existing note, otherwise null. */
-export const markdown = (source, { lookup } = {}) => render(source, { lookup, depth: 0, embedded: false });
+export const markdown = (source, { lookup } = {}) => render(source, { lookup, depth: 0, embedded: false, chain: [source], embeds: { count: 0 } });

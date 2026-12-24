@@ -20,7 +20,7 @@ test('a JSON vault becomes a folder and the JSON file is untouched', async t => 
   const dir = tempFolder(t), json = path.join(dir, 'folio-vault.json'), target = path.join(dir, '새 폴더');
   const notes = Array.from({ length: 1500 }, (_, i) => make(`노트 ${i}`, `# 본문 ${i}\r\n[[노트 ${i + 1}]]`, { folder: i % 3 ? '업무/회의' : '', tags: i % 2 ? ['태그'] : [], star: i === 4, deleted: i === 9 }));
   const text = JSON.stringify({ notes, folders: ['업무/회의', '빈 폴더'], revision: 'x' }); fs.writeFileSync(json, '\ufeff' + text);
-  assert.deepEqual(convertJsonVault(json, target), { notes: 1499, trash: 1, renamed: 0, target }); assert.equal(fs.readFileSync(json, 'utf8'), '\ufeff' + text);
+  assert.deepEqual(convertJsonVault(json, target), { notes: 1499, trash: 1, renamed: 0, cleaned: 0, target }); assert.equal(fs.readFileSync(json, 'utf8'), '\ufeff' + text);
   const { store, note } = await openStore(t, target); assert.equal(store.notes.length, 1500); assert.ok(note('노트 4').star); assert.ok(store.notes.find(n => n.title === '노트 9').deleted); assert.ok(store.folders.includes('빈 폴더'));
   assert.equal(note('노트 6').content, '# 본문 6\n[[노트 7]]'); assert.equal(note('노트 6').updated, 1.75e12); assert.throws(() => convertJsonVault(json, target), /비어 있는/);
 });

@@ -34,5 +34,5 @@ export function convertJsonVault(file, target) {
     fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify({ path: note.path, deletedAt: note.updated }), { flag: 'wx' });
   }
   if (starred.length) folder.setStarred(starred);
-  return { notes: plan.files.length, trash: plan.trash.length, renamed: plan.renamed, target: folder.root };
+  return { notes: plan.files.length, trash: plan.trash.length, renamed: plan.renamed, cleaned: plan.cleaned, target: folder.root };
 }
