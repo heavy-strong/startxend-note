@@ -130,6 +130,9 @@ test('M5: an unreadable file does not hide other new files', { skip: process.get
   put(root, '나.md', '잠김'); fs.chmodSync(path.join(root, '나.md'), 0o000); put(root, '다.md', '새 글'); assert.ok(await until(() => note('다'), 3000)); assert.ok(await until(() => note('나')?.readonly, 3000)); assert.equal(store.notes.length, 3);
   fs.chmodSync(path.join(root, '나.md'), 0o644); await store.vault?.refresh?.(); put(root, '나.md', '열림'); assert.ok(await until(() => note('나').content === '열림' && !note('나').readonly)); assert.equal(get(root, '나.md'), '열림');
 });
+test('a change the watcher misses while it starts is found a moment later', async t => {
+  t.mock.method(fs, 'watch', () => ({ on() {}, close() {} })); const root = tempFolder(t); put(root, '가.md', '1'); const { note } = await openStore(t, root); put(root, '가.md', '감시 직전의 변경'); assert.ok(await until(() => note('가').content === '감시 직전의 변경', 3000));
+});
 // ── M7, M8, M9 ─────────────────────────────────────────────────────────────
 test('M7: a byte order mark or half an emoji in one note does not stop the conversion', t => {
   const dir = tempFolder(t), json = path.join(dir, 'v.json'), target = path.join(dir, '새');
