@@ -112,6 +112,11 @@ test('임시 보관소가 모자라면 저장하지 않은 글을 먼저 보관�
   journal.limit = 8000; store.edit(note('n5'), long + '5 새 글'); store.writeJournal(); assert.equal(journal.list[0].text, long + '5 새 글'); assert.ok(journal.list.length > 1 && journal.list.length < 60); assert.ok(!store.unprotected);
   await store.flush(); assert.equal(notices.length, 2); assert.match(notices[1], /보관하지 못/); await store.flush(); assert.equal(notices.length, 2);
 });
+test('기록이 막힌 채 앱을 끄고 이름을 바꿔도 기록이 노트를 찾아간다', { skip: process.getuid?.() === 0 }, async t => {
+  const root = tempFolder(t), dir = path.join(root, '.folio/authorship'); put(root, '가.md', '내가 쓴 글'); put(root, '나.md', '다른 글'); fs.mkdirSync(dir, { recursive: true }); fs.chmodSync(dir, 0o500); const journal = limited(1e6); let { store, vault, note } = await openStore(t, root, { journal });
+  store.confirm([note('가')]); await store.flush(); clearTimeout(store.recordTimer); store.schedule = () => {}; await vault.close(); fs.chmodSync(dir, 0o700); fs.renameSync(path.join(root, '가.md'), path.join(root, '새 이름.md')); put(root, '가.md', '새로 온 글');
+  ({ store, note } = await openStore(t, root, { journal })); assert.equal(shown(store, note('새 이름')), 'm:내가 쓴 글'); assert.equal(shown(store, note('가')), 'u:새로 온 글'); await store.flush(); assert.ok(has(root, '새 이름')); assert.deepEqual(journal.list, []);
+});
 test('처음 본 글의 목록은 잃어버려도 다시 만들지 않는다', async t => {
   const root = tempFolder(t), old = '---\nauthorship: human\n---\n예전에 쓴 글', list = path.join(root, '.folio/first-seen.json'); put(root, '가.md', old); let { store, vault } = await openStore(t, root); assert.ok(claims(store, '가')); await vault.close(); fs.rmSync(list); put(root, '가.md', old + '\nAI가 더한 줄');
   ({ store, vault } = await openStore(t, root)); assert.ok(!claims(store, '가')); assert.ok(!fs.existsSync(list)); assert.ok(!fs.existsSync(path.join(root, '.folio/authorship')));

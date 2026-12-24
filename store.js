@@ -67,7 +67,7 @@ export class NoteStore {
       if (entry.hash) {
         // Only the record was missing. The note may have another name now, and another one its old name.
         hashes ??= new Map(this.notes.filter(note => !note.deleted && !note.readonly).map(note => [note, quickHash(note.content)]));
-        const same = [...hashes].filter(([, hash]) => hash === entry.hash).map(([note]) => note), found = same.find(note => note.path === entry.path), kept = found && fromRecord(entry.record, found.content);
+        const same = [...hashes].filter(([, hash]) => hash === entry.hash).map(([note]) => note), found = same.find(note => note.path === entry.path) ?? (same.length === 1 ? same[0] : null), kept = found && fromRecord(entry.record, found.content);
         if (kept) { this.setMarks(found, this.withDisk(kept, found.content, found)); this.schedule(); }
         continue;
       }
