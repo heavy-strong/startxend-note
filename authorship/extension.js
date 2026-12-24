@@ -11,7 +11,7 @@ import { confirmation, describe, each, editedSentences, fill, kindOf, lengthOf, 
  */
 export const origin = Annotation.define();
 /** What the last DOM event said about the text in this transaction. */
-const evidence = Annotation.define();
+export const evidence = Annotation.define();
 
 /** Replace all marks, for a note that was opened or changed by another program. */
 export const setMarks = StateEffect.define();
@@ -23,6 +23,39 @@ const mapPieces = (pieces, change) => {
 };
 /** Change marks of text that stays. Positions refer to the document after the transaction. */
 export const paintMarks = StateEffect.define({ map: (pieces, change) => mapPieces(pieces, change) });
+
+/**
+ * Deleted text and its marks, kept with the undo step. It has no positions on purpose: when another
+ * change comes in between, the history moves them as if they belonged to a different document.
+ */
+const deleted = StateEffect.define();
+const sameRuns = (a, b) => a.length === b.length && a.every(([length, mark], i) => length === b[i][0] && mark === b[i][1]);
+const join = parts => splice([], [{ from: 0, to: 0, runs: parts }]);
+/** Two possible answers: 내 글 only where both agree. */
+function cautious(a, b) {
+  if (sameRuns(a, b)) return a;
+  const parts = []; let at = 0;
+  for (const [length, mark] of a) { each(b, at, at + length, (from, to, other) => parts.push([to - from, mark === other || kindOf(mark) === 'a' ? mark : kindOf(other) === 'a' ? other : UNKNOWN])); at += length; }
+  return join(parts);
+}
+function restored(text, effects) {
+  if (!text) return [];
+  const all = effects.flat(), joined = parts => ({ text: parts.map(part => part.text).join(''), runs: join(parts.flatMap(part => part.runs)) });
+  // Backspace leaves the newest deletion first, forward delete the oldest.
+  const orders = effects.length > 1 ? [joined(all), joined([...effects].reverse().flat())] : [];
+  const whole = [...orders.filter(part => part.text === text).slice(0, 1), ...all.filter(part => part.text === text)];
+  if (whole.length) return whole.map(part => part.runs).reduce(cautious);
+  const sources = [...orders, ...all], result = []; let at = 0;
+  while (at < text.length) {
+    let best = 0;
+    for (const { text: source } of sources) { let length = best + 1; while (at + length <= text.length && source.includes(text.slice(at, at + length))) best = length++; }
+    if (!best) { result.push([1, UNKNOWN]); at++; continue; }
+    const part = text.slice(at, at + best), found = [];
+    for (const source of sources) for (let i = source.text.indexOf(part); i >= 0 && found.length < 50; i = source.text.indexOf(part, i + 1)) found.push(slice(source.runs, i, i + best));
+    result.push(...found.reduce(cautious)); at += best;
+  }
+  return result;
+}
 
 // Exact names: `isUserEvent('input')` would also accept what other plugins call `input.something`.
 const TYPED = new Set(['input.type', 'input.type.compose']);
@@ -49,7 +82,7 @@ function insertedRuns(tr, runs, from, to, text) {
   const length = text.length, unknown = fill(length, UNKNOWN);
   if (!length) return [];
   const event = tr.annotation(Transaction.userEvent), own = tr.annotation(origin), seen = tr.annotation(evidence);
-  if (event === 'undo' || event === 'redo') return unknown; // The history brings the marks back as effects.
+  if (event === 'undo' || event === 'redo') return restored(text, tr.effects.filter(effect => effect.is(deleted)).map(effect => effect.value));
   const old = tr.startState.doc.sliceString(from, to), oldRuns = slice(runs, from, to);
   // Text that was already there keeps its kind, for example when an input method rewrites a whole word.
   const around = middle => { const { head, tail } = shared(old, text); return [...slice(oldRuns, 0, head), ...middle(text.slice(head, length - tail)), ...slice(oldRuns, old.length - tail, old.length)]; };
@@ -94,14 +127,10 @@ export const marks = StateField.define({
 });
 /** Undo brings back text through the history, so its marks have to travel with it. */
 const undoable = invertedEffects.of(tr => {
+  if (tr.docChanged) { const parts = removed(tr, tr.startState.field(marks).runs); return parts.length ? [deleted.of(parts)] : []; }
   const { runs } = tr.startState.field(marks), pieces = [];
-  tr.changes.iterChangedRanges((from, to) => each(runs, from, to, (start, end, mark) => pieces.push({ from: start, to: end, mark })));
-  for (const effect of tr.effects) if (effect.is(paintMarks)) {
-    const gaps = []; tr.changes.iterGaps((from, to, length) => gaps.push([from, to, length]));
-    if (!tr.docChanged) gaps.splice(0, Infinity, [0, 0, tr.newDoc.length]);
-    // `expect`: a later decision about the same text is not undone along with this one.
-    for (const piece of effect.value) for (const [from, to, length] of gaps) { const start = Math.max(piece.from, to), end = Math.min(piece.to, to + length); if (start < end) each(runs, start - to + from, end - to + from, (a, b, mark) => { if (piece.expect === undefined || piece.expect === mark) pieces.push({ from: a, to: b, mark, expect: piece.mark }); }); }
-  }
+  // `expect`: a later decision about the same text is not undone along with this one.
+  for (const effect of tr.effects) if (effect.is(paintMarks)) for (const { from, to, mark, expect } of effect.value) each(runs, from, to, (a, b, old) => { if (expect === undefined || expect === old) pieces.push({ from: a, to: b, mark: old, expect: mark }); });
   return pieces.length ? [paintMarks.of(pieces)] : [];
 });
 
@@ -110,7 +139,7 @@ const undoable = invertedEffects.of(tr => {
 let clip = null;
 const plain = text => text.replace(/\r\n?/g, '\n');
 /** The selection as CodeMirror copies it: without a selection, the whole line. */
-function copied(state) {
+export function copied(state) {
   const { runs, origins } = state.field(marks), parts = []; let last = -1;
   for (const range of state.selection.ranges) if (!range.empty) parts.push([range.from, range.to]);
   if (!parts.length) for (const range of state.selection.ranges) { const line = state.doc.lineAt(range.from); if (line.number > last) parts.push([line.from, Math.min(state.doc.length, line.to + 1)]); last = line.number; }
