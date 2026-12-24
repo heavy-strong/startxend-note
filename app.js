@@ -89,12 +89,13 @@ const editor = createEditor($('#note-content'), {
 const trail = { back: [], forward: [] };
 const mode = () => $('.writing-area').dataset.mode;
 let previewTimer, drawTime = 0;
-/** The longer the preview takes to draw, the longer the pause in typing it waits for. */
+/** The longer the preview, outline and tags take to draw, the longer the pause in typing it waits for. */
 function schedulePreview() { clearTimeout(previewTimer); previewTimer = setTimeout(updatePreview, drawTime < 20 ? 30 : Math.min(300 + drawTime * 3, 5000)); }
 function updatePreview() {
   clearTimeout(previewTimer);
   const note = current(); if (!note) return;
-  if (mode() !== 'edit') { const start = performance.now(); $('#preview').innerHTML = markdown(note.content, { lookup }); requestAnimationFrame(() => setTimeout(() => { drawTime = performance.now() - start; })); }
+  const start = performance.now(); requestAnimationFrame(() => setTimeout(() => { drawTime = performance.now() - start; }));
+  if (mode() !== 'edit') $('#preview').innerHTML = markdown(note.content, { lookup });
   $('#word-count').textContent = note.content.length + '자';
   $('#outline').innerHTML = info(note).headings.map(h => `<button data-heading="${h.line}" style="padding-left:${11 + (h.level - 1) * 8}px">${esc(h.text)}</button>`).join('') || '<small>제목을 추가해 보세요</small>';
   $('#note-tags').innerHTML = info(note).tags.map(tag => `<button class="tag" data-tag="${esc(tag)}"># ${esc(tag)}</button>`).join('') || '<small>본문에 #태그를 쓰면 여기에 모입니다</small>';
