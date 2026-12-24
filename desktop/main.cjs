@@ -124,7 +124,7 @@ else {
       return vault.open();
     });
     // The renderer names files relative to the open folder; FolderVault refuses anything outside it.
-    for (const method of ['save', 'create', 'move', 'mkdir', 'trash', 'restore', 'purge', 'setStarred', 'refresh']) handle('folio:' + method, (...args) => { if (!vault) throw new Error('열린 폴더가 없습니다.'); return vault[method](...args); });
+    for (const method of ['save', 'saveRecord', 'create', 'move', 'mkdir', 'trash', 'restore', 'purge', 'setStarred', 'refresh']) handle('folio:' + method, (...args) => { if (!vault) throw new Error('열린 폴더가 없습니다.'); return vault[method](...args); });
     handle('folio:show-vault', () => { if (vault) shell.openPath(vault.root); });
     ipcMain.on('folio:ready-to-close', event => { if (trusted(event)) { closeApproved = true; window.close(); } });
     ipcMain.on('folio:cancel-close', async (event, message) => {

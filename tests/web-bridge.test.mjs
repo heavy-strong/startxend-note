@@ -32,3 +32,9 @@ test('두 탭에서 고친 내용이 모두 남고, 이동·휴지통·복원이
   await a.trash(made); await a.restore(a.notes.find(item => item.deleted));
   assert.equal(a.byPath('폴더/바꾼 글.md').content, '내용'); a.stopTimers(); b.stopTimers();
 });
+
+test('저장 공간이 모자라면 기록 없이 본문을 저장한다', async () => {
+  const { data, open } = browser(), store = await open(() => ({ folders: [], notes: [note('글', '처음')] })), size = data.get('folio-files-v1').length, notices = []; store.on.notice = text => notices.push(text);
+  const set = data.set.bind(data); data.set = (key, value) => { if (value.length > size + 60) throw new Error('QuotaExceededError'); return set(key, value); };
+  const item = store.byPath('글.md'); store.edit(item, '처음 더 씀', { runs: [[2, 'u'], [4, 'm']], origins: {} }); await store.flush(); assert.equal(JSON.parse(data.get('folio-files-v1')).files['글.md'].text, '처음 더 씀'); assert.equal(notices.length, 1); store.stopTimers(); clearTimeout(store.recordTimer);
+});

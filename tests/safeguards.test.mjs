@@ -132,6 +132,12 @@ test('N5: text written late into a replaced file is kept in the history even if 
   bridge.create = async () => { throw new Error('disk full'); }; const late = Buffer.from('늦게 쓴 완전히 다른 글입니다'); fs.ftruncateSync(fd); fs.writeSync(fd, late, 0, late.length, 0); fs.closeSync(fd); await sleep(2000); assert.equal(store.missed.length, 1);
   const kept = fs.readdirSync(path.join(root, '.folio'), { recursive: true }).map(String).filter(name => name.startsWith('history') && name.endsWith('.md')).map(name => get(root, '.folio/' + name)); assert.ok(kept.includes(String(late)), kept.join('|'));
 });
+test('late text is reported even if the history folder cannot be written', async t => {
+  const root = tempFolder(t); put(root, '가.md', body); const { store, note, vault, errors } = await openStore(t, root), fd = fs.openSync(path.join(root, '가.md'), 'r+'); store.edit(note('가'), '안에서 다시 씀'); await store.flush();
+  const { ownFolder } = vault; vault.ownFolder = function (name, ...rest) { if (name === 'history') throw new Error('disk full'); return ownFolder.call(this, name, ...rest); };
+  const late = Buffer.from('늦게 쓴 완전히 다른 글입니다'); fs.ftruncateSync(fd); fs.writeSync(fd, late, 0, late.length, 0); fs.closeSync(fd);
+  assert.ok(await until(() => allText(root).includes(String(late)), 4000)); assert.equal(get(root, '가.md'), '안에서 다시 씀'); assert.equal(errors.length, 1);
+});
 // ── M1, M3, M4, M5 ─────────────────────────────────────────────────────────
 test('M1: one note that cannot be written does not hold back the others', async t => {
   const root = tempFolder(t); for (const name of ['가', '나', '다']) put(root, name + '.md', name); const journal = memory(), { store, note, bridge } = await openStore(t, root, { journal });
