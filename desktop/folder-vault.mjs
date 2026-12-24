@@ -136,12 +136,15 @@ export class FolderVault {
    */
   markFirst(notes) {
     const human = notes.filter(note => !note.readonly && claimsHuman(note.text)).map(note => [note, textHash(note.text)]);
-    if (this.isNew()) this.writeJson(this.inside('.folio/first-seen.json'), { version: 1, hashes: [...new Set(human.map(([, hash]) => hash))].sort() });
+    if (this.isNew()) try { this.writeJson(this.inside('.folio/first-seen.json'), { version: 1, hashes: [...new Set(human.map(([, hash]) => hash))].sort() }); } finally { this.markOpened(); }
+    else if (!this.ownStat(path.join(this.own, 'opened'))) this.markOpened();
     const hashes = this.firstSeen();
     for (const [note, hash] of human) if (hashes.has(hash)) note.first = true;
   }
+  /** Stays when the list is lost, so that a later one never takes its place. */
+  markOpened() { this.ownFolder(); fs.writeFileSync(path.join(this.own, 'opened'), '', { flag: 'a', mode: 0o600 }); }
   /** Was this folder never opened with authorship before? */
-  isNew() { return !this.ownStat(path.join(this.own, 'first-seen.json')) && !this.ownStat(path.join(this.own, 'authorship')); }
+  isNew() { return !this.ownStat(path.join(this.own, 'opened')) && !this.ownStat(path.join(this.own, 'first-seen.json')) && !this.ownStat(path.join(this.own, 'authorship')); }
   firstSeen() { const list = this.readJson(this.inside('.folio/first-seen.json'))?.value; return new Set(list?.version === 1 && Array.isArray(list.hashes) ? list.hashes : []); }
   /** Give each note its record. A record whose note was renamed while Folio was closed is found by its text. */
   async attachRecords(notes) {
