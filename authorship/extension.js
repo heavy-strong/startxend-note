@@ -259,9 +259,9 @@ export function correctOrigin(view, from, to) { return decide(view, correction(v
 // ── Display ────────────────────────────────────────────────────────────────
 const NAMES = { m: 'me', a: 'ai', q: 'quote', u: 'unknown' };
 const inline = new Map(), attribute = (kind, title) => { const key = kind + title; let mark = inline.get(key); if (!mark) { if (inline.size > 500) inline.clear(); inline.set(key, mark = Decoration.mark({ class: 'from-' + NAMES[kind], attributes: { title } })); } return mark; };
-/** `skip(state)` gives the length of the properties, which show no marks. */
+/** `skip(state, view)` gives the length of the properties, which show no marks. */
 function decorate(view, skip) {
-  const { state } = view, value = state.field(marks), { runs, origins } = value, start = skip(state), result = [];
+  const { state } = view, value = state.field(marks), { runs, origins } = value, start = skip(state, view), result = [];
   for (const range of view.visibleRanges) {
     const from = Math.max(start, state.doc.lineAt(range.from).from), to = state.doc.lineAt(range.to).to;
     if (from >= to) continue;
@@ -299,7 +299,7 @@ const display = skip => ViewPlugin.define(view => ({
 }), { decorations: plugin => plugin.decorations });
 
 /**
- * Everything an editor needs. `onPaste(id, text, view)` runs when text of unknown origin arrives. `skip(state)`
+ * Everything an editor needs. `onPaste(id, text, view)` runs when text of unknown origin arrives. `skip(state, view)`
  * is the length of the text at the start that shows no marks. `classify` is described above.
  */
 export const authorship = ({ onPaste, skip = () => 0, classify } = {}) => [classify ? classifiers.of(classify) : [], marks, quickRun, undoable, events({ onPaste }), display(skip)];

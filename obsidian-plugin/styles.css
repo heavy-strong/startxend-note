@@ -1,0 +1,32 @@
+/* Colours and lines as in Folio. The line stands left of the text and moves nothing. */
+body { --folio-ai: 139, 92, 246; --folio-ai-ink: #6d3fd1; --folio-quote: #7d8783; --folio-unknown: #7d8783; --folio-label: #626d68; }
+body.theme-dark { --folio-ai-ink: #c4b0ff; --folio-quote: #7d8a83; --folio-unknown: #6d7b73; --folio-label: #9eafa4; }
+.markdown-source-view.mod-cm6 .from-ai, .folio-from-ai { background: rgba(var(--folio-ai), .13); }
+.markdown-source-view.mod-cm6 .from-quote, .folio-from-quote { text-decoration: underline; text-decoration-color: var(--folio-quote); text-underline-offset: 4px; text-decoration-thickness: 1px; }
+.markdown-source-view.mod-cm6 .line-mixed .from-unknown, .folio-mixed .folio-from-unknown { text-decoration: underline dotted; text-decoration-color: var(--folio-unknown); text-underline-offset: 4px; }
+.markdown-source-view.mod-cm6 .ai-edited { border-bottom: 1px dashed rgb(var(--folio-ai)); }
+.markdown-source-view.mod-cm6 .cm-line:is(.line-from-ai, .line-from-quote, .line-from-unknown), .folio-line { position: relative; --folio-line: 3px solid rgb(var(--folio-ai)); }
+.markdown-source-view.mod-cm6 .cm-line.line-from-quote, .folio-line-quote { --folio-line: 3px solid var(--folio-quote); }
+.markdown-source-view.mod-cm6 .cm-line.line-from-unknown, .folio-line-unknown { --folio-line: 3px dotted var(--folio-unknown); }
+.markdown-source-view.mod-cm6 .cm-line:is(.line-from-ai, .line-from-quote, .line-from-unknown):not(.HyperMD-quote)::before, .folio-line:not(pre)::before { content: ''; position: absolute; top: 0; bottom: 0; left: -13px; width: 0; border-left: var(--folio-line); }
+/* Obsidian draws its own bar of a quote with ::before. */
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-quote:is(.line-from-ai, .line-from-quote, .line-from-unknown) { box-shadow: -10px 0 0 var(--background-primary), -13px 0 0 var(--folio-quote); }
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-quote.line-from-ai { box-shadow: -10px 0 0 var(--background-primary), -13px 0 0 rgb(var(--folio-ai)); }
+.markdown-rendered pre.folio-line { border-left: var(--folio-line); }
+.markdown-rendered :is(td, th).folio-line { box-shadow: none; }
+.markdown-rendered :is(td, th).folio-line::before { left: 0; }
+.cm-table-widget .table-cell-wrapper.folio-line::before { left: -5px; }
+.markdown-rendered li.folio-line::before { left: calc(-1 * var(--list-indent, 2.25em) - 4px); }
+.markdown-source-view.mod-cm6 .cm-line[data-from]::after, .folio-line[data-folio-from]::after { content: attr(data-from) attr(data-folio-from); font: 10px/1.6 var(--font-interface); color: var(--folio-label); margin-left: 10px; white-space: nowrap; pointer-events: none; user-select: none; }
+.markdown-source-view.mod-cm6 .cm-line.line-from-ai[data-from]::after, .folio-line-ai[data-folio-from]::after { color: var(--folio-ai-ink); }
+/* One kind only: dimmed while writing, left out while reading. */
+body[data-folio-show=m] .cm-line:is(.line-from-ai, .line-from-quote, .line-from-unknown):not(.line-mixed), body[data-folio-show=a] .markdown-source-view.mod-cm6 .cm-line:not(.line-from-ai),
+body[data-folio-show=m] .line-mixed :is(.from-ai, .from-quote, .from-unknown), body[data-folio-show=a] .line-mixed :is(.from-me, .from-quote, .from-unknown) { opacity: .3; }
+body[data-folio-show=m] :is(.folio-from-ai, .folio-from-quote, .folio-from-unknown), body[data-folio-show=a] :is(.folio-from-me, .folio-from-quote, .folio-from-unknown),
+body[data-folio-show=m] [data-folio-kinds]:not([data-folio-kinds=''], [data-folio-kinds*=m]), body[data-folio-show=a] [data-folio-kinds]:not([data-folio-kinds=''], [data-folio-kinds*=a]) { display: none; }
+body[data-folio-show=off] :is(.from-ai, .from-quote, .from-unknown, .ai-edited, .folio-from-ai, .folio-from-quote, .folio-from-unknown) { background: none !important; text-decoration: none !important; border: 0 !important; }
+body[data-folio-show=off] .markdown-source-view.mod-cm6 .cm-line:is(.line-from-ai, .line-from-quote, .line-from-unknown):not(.HyperMD-quote)::before, body[data-folio-show=off] .folio-line::before,
+body[data-folio-show=off] .markdown-source-view.mod-cm6 .cm-line[data-from]::after, body[data-folio-show=off] .folio-line::after { content: none; }
+body[data-folio-show=off] .markdown-source-view.mod-cm6 .cm-line.HyperMD-quote { box-shadow: none; }
+body[data-folio-show=off] .markdown-rendered pre.folio-line { border-left: 0; }
+.folio-ask { position: absolute; left: 0; right: 0; bottom: 0; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 24px; background: var(--background-primary); border-top: 1px solid var(--background-modifier-border); font-size: var(--font-ui-small); }
