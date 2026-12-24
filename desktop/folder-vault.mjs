@@ -175,14 +175,15 @@ export class FolderVault {
       this.records.set(note.path, found.hash); note.record = found.value; delete note.record.text;
     }
   }
-  /** The name of a record whose note is gone and held exactly this text: the note was renamed while no app was open. */
-  orphanRecord(text) {
-    const top = path.join(this.own, 'authorship'), hash = textHash(text); if (!text || !this.ownStat(top)) return null;
+  /** Records whose note is gone, by the hash of their text: the note may have been renamed while no app was open. */
+  orphanRecords() {
+    const top = path.join(this.own, 'authorship'), found = new Map(); if (!this.ownStat(top)) return found;
     for (const name of fs.readdirSync(top, { recursive: true })) {
-      if (!name.endsWith('.json') || (!/~[0-9a-f]{16}\.json$/.test(name) && fs.existsSync(path.join(this.root, name.slice(0, -5) + '.md')))) continue;
-      const found = this.readJson(path.join(top, name)); if (found?.value.hash === hash && found.value.text === text) return name;
+      // A shortened name does not tell which note it belongs to, so that one may still be there.
+      if (!name.endsWith('.json') || /~[0-9a-f]{16}\.json$/.test(name) || fs.existsSync(path.join(this.root, name.slice(0, -5) + '.md'))) continue;
+      const record = this.readJson(path.join(top, name))?.value; if (record?.text && record.hash === textHash(record.text)) found.set(record.hash, name);
     }
-    return null;
+    return found;
   }
   adoptRecord(name, rel) { const from = this.inside(path.join('.folio/authorship', name)), to = this.recordFile(rel); fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 }); fs.renameSync(from, to); }
   /** The record kept with an earlier version, for a file that somebody put back from the history. */

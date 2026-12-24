@@ -66,7 +66,7 @@ export class Folder {
       pause(50);
     }
     let stored = record();
-    if (!stored && !fs.existsSync(this.files.recordFile(rel))) { const name = this.files.orphanRecord(file.text); if (name) { if (claim) { this.files.adoptRecord(name, rel); stored = record(); } else stored = this.files.readJson(path.join(this.files.own, 'authorship', name))?.value; } }
+    if (!stored && !fs.existsSync(this.files.recordFile(rel))) { const orphans = claim ? this.files.orphanRecords() : this.orphans ??= this.files.orphanRecords(), name = orphans.get(textHash(file.text)); if (name) { if (claim) { this.files.adoptRecord(name, rel); stored = record(); } else stored = this.files.readJson(path.join(this.files.own, 'authorship', name))?.value; } }
     return { rel, text: file.text, hash: file.hash, updated: file.updated, marks: this.marksFor(rel, file.text, stored), recorded: Boolean(stored) };
   }
   /** Every readable note, without its marks. */
@@ -174,8 +174,8 @@ export class Folder {
       if (this.stopped) throw new Refused('not-kept', `${rel}: 쓰기는 했지만 도중에 멈춰서 글이 남았는지 확인하지 못했습니다. folio read로 확인하세요.`);
       return { repaired, recorded: recorded.ok, kept: last.kept };
     } catch (error) {
-      if (error.code === 'not-kept' || !(error instanceof Refused)) throw error;
-      throw new Refused('not-kept', `${rel}: 다른 앱이 덮어쓴 글을 다시 넣지 못했습니다. ${error.message}`);
+      if (error.code === 'not-kept') throw error; // Whatever happened, the text was written once: it must not look as if it was not.
+      throw new Refused('not-kept', `${rel}: 썼지만 글이 남았는지 확인하지 못했습니다. folio read로 확인하세요. ${error.message}`);
     }
   }
   /** Written into the replaced file, so its writer had not seen our text. */

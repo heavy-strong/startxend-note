@@ -12,7 +12,9 @@ import { files, openStore, sleep, tempFolder, until } from './helpers.mjs';
 
 const COMMAND = process.env.FOLIO_COMMAND ? [process.env.FOLIO_COMMAND] : [process.execPath, fileURLToPath(new URL('../cli/folio.js', import.meta.url))];
 const TODAY = (d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`)(new Date());
-const put = (root, name, text) => { fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true }); fs.writeFileSync(path.join(root, name), text); };
+const put = (root, name, text) => { fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true }); fs.writeFileSync(path.join(root, name), text); if (name.endsWith('.md')) rest(root, name); };
+/** Nobody has edited it for a while. */
+const rest = (root, name) => { const old = new Date(Date.now() - 600_000); fs.utimesSync(path.join(root, name), old, old); };
 const get = (root, name) => fs.readFileSync(path.join(root, name), 'utf8');
 const recordOf = (root, name) => JSON.parse(get(root, `.folio/authorship/${name}.json`));
 const body = text => text.replace(/^---\n[\s\S]*?\n---\n/, '');
@@ -52,6 +54,11 @@ test('내 글이 있는 노트에 더한 글은 AI 콜아웃 하나이고, 내 �
   const said = declared(file); assert.deepEqual(Object.values(said.origins).map(origin => [origin.tool, origin.time]), [['claude', TODAY]]);
   // Folio reads the record and marks nothing twice.
   const { store, note } = await openStore(t, root), seen = store.marksOf(note('회의')); assert.equal(Object.values(seen.origins).filter(origin => origin.kind === 'ai').length, 1); assert.equal(get(root, '회의.md'), file);
+});
+test('방금 고친 노트에는 속성 영역을 새로 만들지 않는다: Obsidian이 입력하던 커서를 옮긴다', async t => {
+  const root = folder(t); fs.writeFileSync(path.join(root, '가.md'), '글\n'); ok(await write(root, ['append', '가'], 'AI')); assert.equal(get(root, '가.md'), `글\n\n> [!ai]+ AI 작성 · claude (${TODAY})\n> AI\n`); assert.equal(shown(root, '가').slice(0, 5), 'u:글|a');
+  rest(root, '가.md'); ok(await folio(root, ['append', '가', '--agent', 'codex'], { input: '더' })); assert.match(get(root, '가.md'), /^---\nauthorship: mixed\n/);
+  fs.writeFileSync(path.join(root, '나.md'), '---\ntags: [가]\n---\n글\n'); ok(await write(root, ['append', '나'], 'AI')); assert.match(get(root, '나.md'), /^---\ntags: \[가\]\nauthorship: mixed\n/); // There is one already.
 });
 test('AI만 쓴 노트에는 콜아웃 없이 더한다. 다른 에이전트도 이름을 남긴다', async t => {
   const root = folder(t); ok(await write(root, ['create', '조사'], '첫 글\n')); ok(await folio(root, ['append', '조사', '--agent', 'codex'], { input: '둘째 글' }));

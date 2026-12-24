@@ -34,7 +34,7 @@ ${NOT_MINE}
 종료 코드: 0 성공, 1 오류, 2 잘못된 사용, 3 쓸 수 없는 폴더나 경로, 4 노트나 글을 찾지 못함,
 5 AI 글이 아니라서 거절, 6 저장하지 않은 글이 있어 쓰지 않음, 7 같은 이름의 노트가 있음,
 8 썼지만 남았는지 확인하지 못함(다시 쓰기 전에 읽어 보세요), 9 읽을 수 없는 노트나 기록`;
-const LIMIT = 20 * 1024 * 1024;
+const LIMIT = 20 * 1024 * 1024, RESTING = 60_000;
 const OPTIONS = { read: ['kinds'], search: ['kind', 'limit'], status: [], create: ['agent', 'model', 'text'], append: ['agent', 'model', 'text', 'heading'], replace: ['agent', 'model', 'text', 'passage', 'propose', 'replace-owner-text'] };
 const usage = message => new Refused('usage', message);
 
@@ -131,7 +131,11 @@ async function write(folder, command, name, values) {
     };
   } else {
     body = closed(trimmed(raw));
-    change = command === 'replace' ? note => put(note, block(note.text, blockEnd(note.text, find(note.text, passage).to), callout(body, { ...who, proposal: true })), who) : note => put(note, append(note, body, values.heading ?? null, who), who);
+    change = note => {
+      const add = command === 'replace' ? block(note.text, blockEnd(note.text, find(note.text, passage).to), callout(body, { ...who, proposal: true })) : append(note, body, values.heading ?? null, who);
+      // Obsidian moves the caret to the top when properties appear. The callout says enough until the next write.
+      return put(note, add, { ...who, keepTop: /^>\s*\[!ai\]/im.test(add.insert) && !frontmatter(note.text).length && Date.now() - note.updated < RESTING });
+    };
   }
   const options = { version: command === 'replace' && !values.propose };
   const first = command === 'create' ? await folder.add(rel, trimmed(raw) + '\n', who) : await folder.commit(rel, change, options);

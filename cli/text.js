@@ -93,11 +93,14 @@ export function withProperties(note, { agent, day }) {
   return note;
 }
 
-/** `note` is `{ text, marks }`. Puts in the text of an agent; everything else keeps its kind. */
+/**
+ * `note` is `{ text, marks }`. Puts in the text of an agent; everything else keeps its kind. `keepTop`: without
+ * the properties, for a note that has none and in which somebody may be typing.
+ */
 export function put(note, change, who) {
   const next = applied(note, change, 'a:' + who.id), body = change.insert.trim();
   next.marks.origins = { ...next.marks.origins, [who.id]: { kind: 'ai', how: 'command', tool: who.agent, model: who.model, time: who.time, text: body } };
-  return withProperties(next, who);
+  return who.keepTop ? next : withProperties(next, who);
 }
 /** Text for the end of the note or of a heading. Only a note that is all AI says so without a callout. */
 export function append(note, body, heading, who) {
