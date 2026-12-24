@@ -94,4 +94,4 @@ AI 글이 있거나 이 속성이 이미 있는 노트를 저장할 때만 값�
 
 ## 코드
 
-`authorship/core.js`는 화면이나 파일을 쓰지 않는 계산이고, `authorship/extension.js`는 CodeMirror 6 확장입니다. CodeMirror 패키지는 가져다 쓰기만 하므로 같은 확장을 다른 CodeMirror 6 편집기에서도 쓸 수 있습니다.
+`authorship/core.js`는 화면이나 파일을 쓰지 않는 계산이고, `authorship/extension.js`는 CodeMirror 6 확장입니다. 같은 확장을 [Obsidian 플러그인](../obsidian-plugin/README.md)에서도 사용합니다.
