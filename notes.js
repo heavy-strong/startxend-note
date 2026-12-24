@@ -191,11 +191,13 @@ export function folderTree(vault, notes) {
 const isTemplateFolder = folder => /(^|\/)(templates?|템플릿)(\/|$)/i.test(folder.normalize('NFC'));
 export const templates = notes => notes.filter(note => isTemplateFolder(note.folder));
 export const dailyTemplate = notes => templates(notes).find(note => ['일일 노트', '데일리 노트', 'daily', 'daily note', 'daily notes'].includes(norm(note.title)));
-export function expandTemplate(text, title, date = new Date()) {
+/** The places in a template that get a value, as changes to its text. */
+export function templateChanges(text, title, date = new Date()) {
   const pad = value => String(value).padStart(2, '0');
   const format = pattern => pattern.replace(/YYYY|YY|MM|DD|HH|mm|ss|dddd|ddd/g, token => ({
     YYYY: date.getFullYear(), YY: pad(date.getFullYear() % 100), MM: pad(date.getMonth() + 1), DD: pad(date.getDate()), HH: pad(date.getHours()), mm: pad(date.getMinutes()), ss: pad(date.getSeconds()),
     dddd: date.toLocaleDateString('ko-KR', { weekday: 'long' }), ddd: date.toLocaleDateString('ko-KR', { weekday: 'short' }),
   }[token]));
-  return text.replace(/\{\{\s*(title|date|time)\s*(?::([^}]+))?\}\}/gi, (_all, name, pattern) => name.toLowerCase() === 'title' ? title : format(pattern?.trim() ?? (name.toLowerCase() === 'date' ? 'YYYY-MM-DD' : 'HH:mm')));
+  return [...text.matchAll(/\{\{\s*(title|date|time)\s*(?::([^}]+))?\}\}/gi)].map(({ index, 0: all, 1: name, 2: pattern }) => ({ from: index, to: index + all.length, insert: name.toLowerCase() === 'title' ? title : format(pattern?.trim() ?? (name.toLowerCase() === 'date' ? 'YYYY-MM-DD' : 'HH:mm')) }));
 }
+export const expandTemplate = (text, title, date) => templateChanges(text, title, date).reduceRight((result, { from, to, insert }) => result.slice(0, from) + insert + result.slice(to), text);

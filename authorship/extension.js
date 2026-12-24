@@ -183,7 +183,7 @@ export function answerPaste(view, id, kind, details = {}) {
   const { runs } = view.state.field(marks), next = kind[0] + ':' + newId(), pieces = [];
   each(runs, 0, view.state.doc.length, (from, to, mark) => { if (mark === 'u:' + id) pieces.push({ from, to, mark: next, expect: mark }); });
   if (!pieces.length) return null;
-  view.dispatch({ effects: [addOrigins.of({ [originOf(next)]: { how: 'declared', time: new Date().toISOString(), ...details } }), paintMarks.of(pieces)], annotations: Transaction.addToHistory.of(false) });
+  view.dispatch({ effects: [addOrigins.of({ [originOf(next)]: { kind: { a: 'ai', q: 'quote', m: 'me' }[next[0]], how: 'declared', time: new Date().toISOString(), ...details } }), paintMarks.of(pieces)], annotations: Transaction.addToHistory.of(false) });
   return next;
 }
 export function updateOrigin(view, mark, details) { const id = originOf(mark), known = view.state.field(marks).origins[id]; if (known) view.dispatch({ effects: addOrigins.of({ [id]: { ...known, ...details } }), annotations: Transaction.addToHistory.of(false) }); }

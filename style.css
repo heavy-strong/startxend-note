@@ -61,3 +61,53 @@ body:not(.desktop) .desktop-only{display:none}
 /* Blocks of a long note are laid out only when they come near the screen. */
 .markdown>*{content-visibility:auto;contain-intrinsic-size:auto 40px}
 @media(max-width:700px){.writing-area>#note-content{padding:0!important}#note-content .cm-content{padding:18px}#note-lock{padding:10px 18px}}
+
+/* ── Who wrote what ── Shape and text say it too, never the colour alone. */
+:root{--ai:139,92,246;--ai-ink:#6d3fd1;--quote-line:#9aa3a0;--unknown-line:#aab3ae}
+body.dark{--ai-ink:#c4b0ff;--quote-line:#7d8a83;--unknown-line:#6d7b73}
+#note-content .cm-line{position:relative;border-left:3px solid transparent;padding-left:9px}
+#note-content .cm-content{padding-left:13px}
+.from-ai{background:rgba(var(--ai),.13)}
+.from-quote{text-decoration:underline;text-decoration-color:var(--quote-line);text-underline-offset:4px;text-decoration-thickness:1px}
+.line-from-ai,#note-content .cm-line.line-from-ai{border-left:3px solid rgb(var(--ai))}
+.line-from-quote,#note-content .cm-line.line-from-quote{border-left:3px solid var(--quote-line)}
+.line-from-unknown,#note-content .cm-line.line-from-unknown{border-left:3px dotted var(--unknown-line)}
+/* In a line written by several, what is unknown needs a sign of its own. */
+.line-mixed .from-unknown{text-decoration:underline dotted;text-decoration-color:var(--unknown-line);text-underline-offset:4px}
+.ai-edited{border-bottom:1px dashed rgb(var(--ai))}
+.markdown .line-from-ai,.markdown .line-from-quote,.markdown .line-from-unknown{padding-left:10px;margin-left:-13px}
+.markdown td.line-from-ai,.markdown th.line-from-ai{margin-left:0}
+[data-from]::after{content:attr(data-from);font:10px/1.6 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:var(--muted);margin-left:10px;white-space:nowrap;pointer-events:none;user-select:none}
+.line-from-ai[data-from]::after{color:var(--ai-ink)}
+.markdown pre[data-from]::after{display:block;margin:6px 0 0}
+/* One kind only: dimmed while writing, left out while reading. */
+[data-show=m] #note-content .cm-line:is(.line-from-ai,.line-from-quote,.line-from-unknown):not(.line-mixed),[data-show=a] #note-content .cm-line:not(.line-from-ai),
+[data-show=m] #note-content .line-mixed :is(.from-ai,.from-quote,.from-unknown),[data-show=a] #note-content .line-mixed :is(.from-me,.from-quote,.from-unknown){opacity:.3}
+[data-show=m] .markdown :is(.from-ai,.from-quote,.from-unknown),[data-show=a] .markdown :is(.from-me,.from-quote,.from-unknown),
+[data-show=m] .markdown [data-kinds]:not([data-kinds*=m]),[data-show=a] .markdown [data-kinds]:not([data-kinds*=a]){display:none}
+[data-show=off] #note-content .cm-line,[data-show=off] .markdown :is(.line-from-ai,.line-from-quote,.line-from-unknown){border-left-color:transparent!important}
+[data-show=off] :is(.from-ai,.from-quote,.from-unknown,.ai-edited){background:none;text-decoration:none;border:0}
+[data-show=off] [data-from]::after{content:none}
+#origin-bar,#paste-ask{display:flex;align-items:center;gap:12px;padding:8px 30px;font-size:11px;border-top:1px solid var(--line)}
+#origin-bar label,#origin-bar button{white-space:nowrap}
+#origin-bar button,#paste-ask button,#confirm-folder{background:var(--soft);font-size:11px;padding:6px 10px}
+#origin-bar select{padding:4px 6px;font-size:11px}
+#origin-shares{display:flex;flex-wrap:wrap;gap:4px 14px;flex:1;min-width:0;color:var(--muted)}
+.share{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.share i{width:14px;height:10px;border-left:3px solid var(--accent)}
+.share-a i{border-color:rgb(var(--ai));background:rgba(var(--ai),.25)}
+.share-q i{border-color:var(--quote-line)}
+.share-u i{border-left:3px dotted var(--unknown-line)}
+#paste-ask{background:var(--soft)}
+#paste-ask button{background:var(--panel)}
+#paste-ask input{flex:1;min-width:0;max-width:260px;padding:6px 9px;font-size:11px}
+#toast button{margin-left:14px;padding:4px 9px;background:var(--panel);color:var(--ink);font-size:12px}
+#search-kinds{display:flex;flex-wrap:wrap;gap:6px;padding:10px 15px 0}
+#search-kinds button{font-size:11px;padding:5px 10px;border:1px solid var(--line)}
+#search-kinds button.active{background:var(--soft);border-color:var(--accent);color:var(--accent)}
+#originals-dialog{width:620px;max-height:75vh;overflow:auto}
+#originals section{border-bottom:1px solid var(--line);padding:12px 0}
+#originals h4{font-size:11px;color:var(--muted);margin:8px 0 4px;font-weight:500}
+#originals p{margin:0;font-size:13px;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere}
+#originals .original{border-left:3px solid rgb(var(--ai));background:rgba(var(--ai),.13);padding:6px 10px}
+@media(max-width:700px){#origin-bar,#paste-ask{padding:8px 14px;gap:8px;flex-wrap:wrap}#note-content .cm-content{padding-left:6px}#origin-shares{flex-basis:100%}}

@@ -229,10 +229,13 @@ const known = new WeakMap();
 const originals = origin => { let set = known.get(origin); if (!set) known.set(origin, set = new Set(sentences(origin.text ?? '').map(({ from, to }) => origin.text.slice(from, to).trim()))); return set; };
 /** Sentences in `text` (starting at `offset`) that hold AI text which no longer reads as the AI wrote it. */
 export function editedSentences(text, offset, { runs, origins }) {
-  const found = [];
+  const found = []; let first = 0, base = 0; // The run where the current sentence starts; sentences come in order.
   for (const { from, to } of sentences(text)) {
     const spans = new Map();
-    each(runs, offset + from, offset + to, (start, end, mark) => { if (kindOf(mark) !== 'a') return; const span = spans.get(mark); if (span) span.to = end; else spans.set(mark, { from: start, to: end }); });
+    while (first < runs.length && base + runs[first][0] <= offset + from) base += runs[first++][0];
+    const near = []; for (let i = first, at = base; i < runs.length && at < offset + to; at += runs[i++][0]) near.push(runs[i]);
+    if (!near.some(([, mark]) => kindOf(mark) === 'a')) continue;
+    each(near, offset + from - base, offset + to - base, (start, end, mark) => { start += base; end += base; if (kindOf(mark) !== 'a') return; const span = spans.get(mark); if (span) span.to = end; else spans.set(mark, { from: start, to: end }); });
     for (const [mark, span] of spans) { const origin = origins[originOf(mark)]; const part = text.slice(span.from - offset, span.to - offset).trim(); if (origin?.text && part && !originals(origin).has(part)) found.push({ from: offset + from, to: offset + to, mark }); }
   }
   return found;

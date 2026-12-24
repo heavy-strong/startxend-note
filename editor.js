@@ -3,17 +3,12 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirro
 import { HighlightStyle, indentUnit, syntaxHighlighting } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
-import { Annotation, Compartment, EditorSelection, EditorState, Prec, Transaction } from '@codemirror/state';
+import { Compartment, EditorSelection, EditorState, Prec, Transaction } from '@codemirror/state';
 import { drawSelection, EditorView, keymap, placeholder } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
+import { authorship, marks, origin, setMarks } from './authorship/extension.js';
+import { edits } from './authorship/core.js';
 import { frontmatter } from './notes.js';
-import { changesBetween } from './shared/merge.js';
-
-/**
- * Where text came from when no key was pressed for it: `{ kind, ...details }`.
- * Kinds: external, template, format, link, task, rename. Authorship will be recorded from this.
- */
-export const origin = Annotation.define();
 
 /** The only way the app itself changes text. Typing and pasting go through CodeMirror directly. */
 export function applyEdit(view, changes, source, { selection, undo = true } = {}) {
@@ -46,8 +41,19 @@ const colors = HighlightStyle.define([
 ]);
 const korean = EditorState.phrases.of({ Find: '찾기', Replace: '바꿀 내용', next: '다음', previous: '이전', all: '모두 선택', 'match case': '대소문자', regexp: '정규식', 'by word': '단어 단위', replace: '바꾸기', 'replace all': '모두 바꾸기', close: '닫기', 'current match': '현재 결과', 'on line': '줄', 'replaced match on line $': '$번째 줄을 바꿨습니다', 'replaced $ matches': '$개를 바꿨습니다' });
 
-/** `suggest(query)` returns titles for `[[`; `onChange(text, transactions)` runs for every change except external ones. */
-export function createEditor(parent, { onChange, onOpenLink, suggest }) {
+/** Length of the properties. Looked up once per document: the start of a long note is read on every key otherwise. */
+const fronts = new WeakMap();
+const frontLength = ({ doc }) => {
+  let length = fronts.get(doc);
+  if (length === undefined) fronts.set(doc, length = doc.line(1).text.startsWith('---') ? bodyStart(doc.sliceString(0, 100_000)) : 0);
+  return length;
+};
+
+/**
+ * `suggest(query)` returns titles for `[[`; `onChange(text, marks)` runs for every change of text or origin
+ * except external ones; `onPaste(id, text)` when text of unknown origin arrives.
+ */
+export function createEditor(parent, { onChange, onOpenLink, suggest, onPaste }) {
   const editable = new Compartment();
   const ownLine = view => { if (!view.state.readOnly && needsLine(view.state)) { const at = view.state.doc.length; applyEdit(view, { from: at, insert: '\n' }, { kind: 'format' }, { selection: { anchor: at + 1 } }); } };
   const linkSource = context => {
@@ -72,7 +78,8 @@ export function createEditor(parent, { onChange, onOpenLink, suggest }) {
     Prec.highest(keymap.of([{ key: 'Escape', run: view => { if (!view.dom.querySelector('.cm-tooltip-autocomplete')) closeCompletion(view); return false; } }, ...completionKeymap])),
     keymap.of([...closeBracketsKeymap, ...searchKeymap.filter(item => item.key !== 'Mod-Alt-g'), ...historyKeymap, ...defaultKeymap.filter(item => item.key !== 'Mod-Enter' && item.key !== 'Mod-i'), indentWithTab]),
     EditorView.contentAttributes.of({ 'aria-label': '마크다운 내용', spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off' }),
-    EditorView.updateListener.of(update => { if (update.docChanged && !update.transactions.every(tr => tr.annotation(origin)?.kind === 'external')) onChange(update.state.doc.toString(), update.transactions); }),
+    EditorView.updateListener.of(update => { const value = update.state.field(marks); if ((update.docChanged || value !== update.startState.field(marks)) && !update.transactions.every(tr => tr.annotation(origin)?.kind === 'external')) onChange(update.state.doc.toString(), value); }),
+    authorship({ onPaste, skip: frontLength }),
     // Before the key arrives, so that composing Korean text is not disturbed.
     EditorView.domEventHandlers({ keydown(event, view) { if (!event.metaKey && !event.ctrlKey && (event.key.length === 1 || event.key === 'Process')) ownLine(view); }, paste(_event, view) { ownLine(view); } }),
     EditorView.domEventHandlers({ mousedown(event, view) {
@@ -94,17 +101,23 @@ export function createEditor(parent, { onChange, onOpenLink, suggest }) {
     get selection() { const { from, to } = view.state.selection.main; return { from, to }; },
     get readOnly() { return readOnly; },
     /** Show another note with its own undo history. */
-    show(text, { from = bodyStart(text), to = from } = {}) {
+    show(text, value, { from = bodyStart(text), to = from } = {}) {
       const size = text.length;
-      view.setState(EditorState.create({ doc: text, extensions, selection: { anchor: Math.min(from, size), head: Math.min(to, size) } }));
+      view.setState(EditorState.create({ doc: text, extensions: [marks.init(() => value), extensions], selection: { anchor: Math.min(from, size), head: Math.min(to, size) } }));
       readOnly = false; view.scrollDOM.scrollTop = 0;
     },
     setReadOnly(value) { if (value !== readOnly) { readOnly = value; view.dispatch({ effects: editable.reconfigure(value ? locked : []) }); } },
     /** Bring in text from another program. The caret, selection and own undo steps stay where they are. */
-    external(text) { const changes = changesBetween(api.text, text); if (changes.length) applyEdit(view, changes, { kind: 'external' }, { undo: false }); },
+    external(text, value) {
+      const changes = edits(api.text, text);
+      if (changes.length || value !== view.state.field(marks)) view.dispatch({ changes, effects: setMarks.of(value), annotations: [origin.of({ kind: 'external' }), Transaction.addToHistory.of(false)] });
+    },
+    get marks() { return view.state.field(marks); },
     /** Change the whole text in small steps, for example after a rename. */
-    rewrite(text, kind) { const changes = changesBetween(api.text, text); if (changes.length) applyEdit(view, changes, { kind }); },
-    replace(from, to, insert, kind, selection) { if (readOnly) return; view.focus(); applyEdit(view, { from, to, insert }, { kind }, { selection: selection && EditorSelection.range(...selection) }); },
+    rewrite(text, kind) { const changes = edits(api.text, text); if (changes.length) applyEdit(view, changes, { kind }); },
+    /** `source` is `{ kind, runs, origins }` or only the kind. */
+    replace(from, to, insert, source, selection) { api.change({ from, to, insert }, source, selection); },
+    change(changes, source, selection) { if (readOnly) return; view.focus(); applyEdit(view, changes, typeof source === 'string' ? { kind: source } : source, { selection: selection && EditorSelection.range(...selection) }); },
     showLine(number) { const line = view.state.doc.line(Math.min(number + 1, view.state.doc.lines)); view.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: 'start', yMargin: 20 }) }); view.focus(); },
   };
   return api;
@@ -122,6 +135,7 @@ export function format(editor, kind) {
   if (kind === 'heading' || kind === 'quote') { const mark = kind === 'heading' ? '## ' : '> '; return editor.replace(line.from, line.from, mark, 'format', [from + mark.length, to + mark.length]); }
   const block = selected.includes('\n') || !selected;
   const [open, close] = { bold: ['**', '**'], italic: ['*', '*'], link: ['[[', ']]'], code: block ? ['```\n', '\n```'] : ['`', '`'] }[kind];
-  if (selected && doc.sliceString(from - open.length, from) === open && doc.sliceString(to, to + close.length) === close && kind !== 'italic') return editor.replace(from - open.length, to + close.length, selected, 'format', [from - open.length, to - open.length]);
-  editor.replace(from, to, open + selected + close, 'format', [from + open.length, to + open.length]);
+  if (selected && doc.sliceString(from - open.length, from) === open && doc.sliceString(to, to + close.length) === close && kind !== 'italic') return editor.change([{ from: from - open.length, to: from }, { from: to, to: to + close.length }], 'format', [from - open.length, to - open.length]);
+  // The selected text itself stays, so it keeps its origin.
+  editor.change([{ from, insert: open }, { from: to, insert: close }], 'format', [from + open.length, to + open.length]);
 }
