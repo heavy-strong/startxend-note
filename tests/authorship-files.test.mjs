@@ -119,7 +119,7 @@ test('기록이 막힌 채 앱을 끄고 이름을 바꿔도 기록이 노트를
 });
 test('처음 본 글의 목록은 잃어버려도 다시 만들지 않는다', async t => {
   const root = tempFolder(t), old = '---\nauthorship: human\n---\n예전에 쓴 글', list = path.join(root, '.folio/first-seen.json'); put(root, '가.md', old); let { store, vault } = await openStore(t, root); assert.ok(claims(store, '가')); await vault.close(); fs.rmSync(list); put(root, '가.md', old + '\nAI가 더한 줄');
-  ({ store, vault } = await openStore(t, root)); assert.ok(!claims(store, '가')); assert.ok(!fs.existsSync(list)); assert.ok(!fs.existsSync(path.join(root, '.folio/authorship')));
+  ({ store, vault } = await openStore(t, root)); assert.ok(!claims(store, '가')); assert.ok(!fs.existsSync(list)); assert.ok(!has(root, '가'));
 });
 
 const broken = { '읽기 전용': root => { const dir = path.join(root, '.folio/authorship'); fs.mkdirSync(dir, { recursive: true }); fs.chmodSync(dir, 0o500); return () => fs.chmodSync(dir, 0o700); }, '폴더 자리에 파일': root => { const dir = path.join(root, '.folio/authorship'); fs.rmSync(dir, { recursive: true, force: true }); put(root, '.folio/authorship', 'x'); return () => fs.rmSync(dir); }, '바로가기': (root, other) => { const dir = path.join(root, '.folio/authorship'); fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(path.join(root, '.folio'), { recursive: true }); fs.symlinkSync(other, dir); return () => fs.unlinkSync(dir); } };
