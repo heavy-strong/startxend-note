@@ -22,6 +22,11 @@ test('원문에서 찾지 못한 글은 출처 모름이다', () => {
   const [text, marks] = build(['a:x', '&amp; AI '], ['m', '내 글 \\* &lt; 끝']), found = kinds(markdown(text, { marks })); assert.ok(!found.some(item => item.startsWith('me:') && /AI|&/.test(item)), found.join('|'));
   const [plain, all] = build(['a:x', '&amp; 모두 AI']); assert.ok(kinds(markdown(plain, { marks: all })).every(item => item.startsWith('ai:')));
 });
+test('목록 항목의 선과 표시는 그 항목의 글에만 붙고 하위 항목과 점에는 붙지 않는다', () => {
+  const [text, marks] = build(['a:x', '- 부모\n'], ['m', '  - 내 항목\n'], ['a:x', '- [ ] 할 일\n']), html = markdown(text, { marks });
+  assert.doesNotMatch(html, /<li[^>]*(line-from|data-from=)/); assert.match(html, /<li[^>]*>\s*<span[^>]*class="line-from-ai" data-from="[^"]*"><span class="from-ai"[^>]*>부모<\/span><\/span>\s*<ul/); assert.match(html, /<li class="task[^>]*>\s*<span[^>]*class="line-from-ai"/);
+  assert.equal((html.match(/<span/g)).length, (html.match(/<\/span>/g)).length); assert.doesNotMatch(markdown(text), /<span/);
+});
 test('다르게 적힌 AI 글은 뒤에 있는 같은 내 글의 출처를 받지 않는다', () => {
   const [text, marks] = build(['a:x', '&#44032;**굵게** '], ['m', '가']); assert.ok(!kinds(markdown(text, { marks })).some(item => item === 'me:가'), kinds(markdown(text, { marks })).join('|'));
 });

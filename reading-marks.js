@@ -57,9 +57,12 @@ export function readingMarks(state) {
     if (token.type !== 'inline') return;
     // Table cells and callout titles have no line numbers of their own, only the block around them.
     const [from, to] = token.map ? range(token.map) : scope, parts = read(from, to), kinds = kindsOf(parts);
-    // The list item shows the line of its own text, because the paragraph in it is not drawn.
-    const holder = tokens[i - 1]?.hidden ? tokens[i - 2] : tokens[i - 1];
-    if (holder && holder.nesting === 1 && token.map) line(holder, parts, from, to);
+    const holder = tokens[i - 1];
+    if (holder?.nesting === 1 && token.map) {
+      line(holder, parts, from, to);
+      // The paragraph of a list item is usually not drawn. The item itself cannot show the line: it also holds the items below it.
+      if (holder.hidden && holder.attrGet('class')) for (const token of [holder, tokens[i + 1]]) Object.assign(token, { hidden: false, tag: 'span', block: false });
+    }
     const fallback = kinds.length === 1 ? visible(parts)[0][2] : UNKNOWN;
     let lost = false; if (cursor < from || cursor > to) cursor = from;
     for (const child of token.children) {
