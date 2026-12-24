@@ -107,6 +107,7 @@ body.dark{--ai-ink:#c4b0ff;--quote-line:#7d8a83;--unknown-line:#6d7b73}
 #paste-ask{background:var(--soft)}
 #paste-ask button{background:var(--panel)}
 #paste-ask input{flex:1;min-width:0;max-width:260px;padding:6px 9px;font-size:11px}
+#toast{white-space:pre-line}
 #toast button{margin-left:14px;padding:4px 9px;background:var(--panel);color:var(--ink);font-size:12px}
 #search-kinds{display:flex;flex-wrap:wrap;gap:6px;padding:10px 15px 0}
 #search-kinds button{font-size:11px;padding:5px 10px;border:1px solid var(--line)}

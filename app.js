@@ -28,6 +28,7 @@ const journal = {
 
 let section = 'all', filter = '', sort = 'updated', view = 'grid', shown = PAGE, currentId = null, ready = false;
 let index = buildIndex([]);
+const told = []; // Messages while the notes are opened; one toast shows them all.
 const store = new NoteStore(bridge, {
   text(note, text) { if (note.id === currentId && $('#editor-dialog').open) showExternal(note, text); else refreshSoon(); },
   marks(note) { if (note.id === currentId && $('#editor-dialog').open) { editor.external(note.content, store.marksOf(note)); schedulePreview(); } },
@@ -35,7 +36,7 @@ const store = new NoteStore(bridge, {
   settled: note => note.id !== currentId || !$('#editor-dialog').open || (!editor.view.composing && editor.text === note.content),
   list() { index = buildIndex(active()); if ($('#editor-dialog').open) { refreshSide(); showPlace(); } else render(); },
   status(kind, error) { $('#save-status').textContent = { saving: '저장 중…', saved: '저장됨', error: '저장 실패' }[kind]; $('#save-status').title = error?.message ?? ''; if (kind === 'error') toast('저장하지 못했습니다. 잠시 후 다시 시도합니다. ' + message(error)); },
-  notice: text => toast(text, 7000),
+  notice(text) { if (!ready) told.push(text); toast(text, 7000); },
 }, { journal });
 /** Cards, search and backlinks also show text that another program changed. */
 let refreshTimer;
@@ -426,7 +427,8 @@ try {
     $('#vault b').textContent = store.name; $('#vault-path').textContent = desktop ? shortPath(store.root) : '이 브라우저의 저장 공간';
     render();
     const notice = sessionStorage.getItem('folio-notice'); sessionStorage.removeItem('folio-notice');
-    if (recovered) toast(`저장이 끝나지 않았던 노트 ${recovered}개를 복구했습니다.`); else if (notice) toast(notice, 7000);
+    const lines = [recovered && `저장이 끝나지 않았던 노트 ${recovered}개를 복구했습니다.`, ...told, notice].filter(Boolean);
+    if (lines.length) toast(lines.join('\n'), 4000 + 3000 * lines.length);
     const open = saved?.open && store.byPath(saved.open); if (open) { setMode(saved.mode, false); await openNote(open.id, saved); }
   }
 } catch (error) { ready = false; toast('노트를 불러오지 못했습니다. ' + message(error), 10_000); if (desktop) await showVaults(); }
