@@ -20,3 +20,9 @@ test('random edits: the change list always rebuilds the new text, and no clean m
 });
 test('distance finds the version somebody started from', () => { const old = '가\n나\n다', saved = '가1\n나\n다'; assert.ok(distance(old, '가\n나\n다\n새') < distance(saved, '가\n나\n다\n새')); assert.ok(distance(saved, '가1\n나\n다\n새') < distance(old, '가1\n나\n다\n새')); });
 test('a 100,000 line note merges quickly', () => { const list = Array.from({ length: 100_000 }, (_, i) => i % 3 ? '줄 ' + i : ''); const a = [...list], b = [...list]; a[10] = 'A'; b[99_000] = 'B'; const start = performance.now(); assert.equal(merge3(list.join('\n'), a.join('\n'), b.join('\n')).conflict, false); assert.ok(performance.now() - start < 5000); });
+test('한쪽이 속성을 넣고 다른 쪽이 첫 줄을 고쳐도 충돌이 아니다', () => {
+  const front = '---\nauthorship: mixed\n---\n';
+  assert.deepEqual(merge3('첫 줄\n\n끝\n', front + '첫 줄\n\n끝\n\nAI\n', '첫 줄 더\n\n끝\n'), { text: front + '첫 줄 더\n\n끝\n\nAI\n', conflict: false });
+  assert.deepEqual(merge3('첫 줄\n\n끝\n', '첫 줄 더\n\n끝\n', front + '첫 줄\n\n끝\n\nAI\n'), { text: front + '첫 줄 더\n\n끝\n\nAI\n', conflict: false });
+  assert.equal(merge3('첫 줄\n', front + '첫 줄 가\n', '첫 줄 나\n').conflict, true); assert.equal(merge3('첫 줄\n', '---\na: 1\n---\n첫 줄\n', '---\na: 2\n---\n첫 줄\n').conflict, true);
+});

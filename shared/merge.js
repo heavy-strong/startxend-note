@@ -1,4 +1,5 @@
 import { diff3Merge, diffIndices } from 'node-diff3';
+import { frontmatter } from '../notes.js';
 
 const lines = text => text.split('\n');
 /** Shared start and end are cut off first: line diffs of long notes are slow otherwise. */
@@ -10,11 +11,7 @@ function trimmed(...lists) {
   return { head, tail, middle: lists.map(list => list.slice(head, list.length - tail)) };
 }
 
-/**
- * Three-way merge by line. Where both sides changed the same lines, `ours` stays
- * in the result and `conflict` is true, so the caller must keep `theirs` elsewhere.
- */
-export function merge3(base, ours, theirs) {
+function mergeLines(base, ours, theirs) {
   if (ours === theirs || base === theirs) return { text: ours, conflict: false };
   if (base === ours) return { text: theirs, conflict: false };
   const mine = lines(ours);
@@ -22,6 +19,18 @@ export function merge3(base, ours, theirs) {
   let conflict = false;
   const merged = diff3Merge(a, o, b, { excludeFalseConflicts: true }).flatMap(part => { if (part.ok) return part.ok; conflict = true; return part.conflict.a; });
   return { text: [...mine.slice(0, head), ...merged, ...mine.slice(mine.length - tail)].join('\n'), conflict };
+}
+
+/**
+ * Three-way merge by line. Where both sides changed the same lines, `ours` stays
+ * in the result and `conflict` is true, so the caller must keep `theirs` elsewhere.
+ */
+export function merge3(base, ours, theirs) {
+  const merged = mergeLines(base, ours, theirs); if (!merged.conflict) return merged;
+  // Properties that one side put in stand right above the first line, which the other side may have changed.
+  const parts = [base, ours, theirs].map(text => { const { length } = frontmatter(text); return [text.slice(0, length), text.slice(length)]; });
+  const front = mergeLines(...parts.map(part => part[0])), body = mergeLines(...parts.map(part => part[1]));
+  return front.conflict || body.conflict ? merged : { text: front.text + body.text, conflict: false };
 }
 
 /** Minimal replacements that turn `from` into `to`, as `{ from, to, insert }` character ranges. */
