@@ -192,7 +192,7 @@ export function fromRecord(record, text = record?.text) {
 /** The person said that a label was wrong; `how` stays when they confirm that text afterwards. */
 const isCorrected = (mark, origins) => origins[originOf(mark)]?.how === 'corrected';
 /** Which of two marks for the same character counts: the higher one, on both sides, so that two apps agree. */
-const weight = (mark, origins) => { const kind = kindOf(mark), fixed = isCorrected(mark, origins); return kind === MINE ? fixed ? 5 : originOf(mark) ? 2 : 1 : kind === UNKNOWN ? fixed ? 4 : 0 : 3; };
+const weight = (mark, origins) => { const kind = kindOf(mark), fixed = isCorrected(mark, origins); return kind === MINE ? fixed ? 5 : originOf(mark) ? 2 : 1 : kind === UNKNOWN ? fixed ? 4 : isClaimed(mark, origins) ? .5 : 0 : 3; };
 /**
  * Take in marks that another writer recorded. 출처 모름 may become what they declare. AI and 인용
  * change only if the person corrected the label there; `ours.origins` knows corrections undone here.
@@ -200,7 +200,7 @@ const weight = (mark, origins) => { const kind = kindOf(mark), fixed = isCorrect
 export function adopt(ours, text, theirs, theirText) {
   const same = theirText === text, pieces = [];
   // Which of two equal passages is meant cannot be known, so only a unique one may become 내 글.
-  const unclear = (mark, from, to) => { if (same || kindOf(mark) !== MINE) return false; const part = text.slice(from, to); return text.indexOf(part) !== text.lastIndexOf(part); };
+  const unclear = (mark, from, to) => { if (same || (kindOf(mark) !== MINE && !isClaimed(mark, theirs.origins))) return false; const part = text.slice(from, to); return text.indexOf(part) !== text.lastIndexOf(part); };
   const compare = (from, length, theirFrom) => each(theirs.runs, theirFrom, theirFrom + length, (start, end, mark) => {
     const at = from + start - theirFrom, theirWeight = weight(mark, theirs.origins);
     if (!theirWeight || (isCorrected(mark, theirs.origins) && ours.origins[originOf(mark)])) return;
@@ -212,6 +212,19 @@ export function adopt(ours, text, theirs, theirText) {
   const origins = { ...theirs.origins, ...ours.origins };
   return { runs: paint(ours.runs, pieces), origins };
 }
+
+/**
+ * Another writer's record for `text`, or null if it is damaged. `write`: our own record has to follow, because
+ * theirs took its place and lacks something. Only then, or two apps would never stop. `ahead`: it describes
+ * other text, which may arrive in a moment.
+ */
+export function absorbed(ours, text, stored) {
+  const theirs = fromRecord(stored); if (!theirs) return null;
+  const marks = adopt(ours, text, theirs, stored.text), same = stored.text === text;
+  return { marks, ahead: same ? null : stored, write: same ? adopt(theirs, text, marks, text) !== theirs : saysMore(marks) };
+}
+/** Is there anything in these marks that a note without a record would not say? */
+export const saysMore = ({ runs, origins }) => runs.some(([, mark]) => kindOf(mark) !== UNKNOWN || isClaimed(mark, origins));
 
 // ── Decisions by the person ────────────────────────────────────────────────
 /**

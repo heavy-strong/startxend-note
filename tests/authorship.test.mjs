@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { copyLineDown, copyLineUp, history, moveLineDown, redo, undo } from '@codemirror/commands';
 import { EditorState, Transaction } from '@codemirror/state';
 import { adopt, declared, describe, each, editedSentences, fill, follow, fromRecord, kindOf, onlyKind, originOf, percentages, propertyChange, propertyFor, shares, toRecord } from '../authorship/core.js';
-import { answerPaste, authorship, confirmMine, copied, correctOrigin, evidence, marks, origin } from '../authorship/extension.js';
+import { answerPaste, authorship, confirmMine, copied, correctOrigin, evidence, marks, origin, setMarks } from '../authorship/extension.js';
 
 /** `[내]…[AI]…` as `m:내|a:…` for easy reading. */
 export const shown = (text, { runs }) => { const parts = []; each(runs, 0, text.length, (from, to, mark) => { const kind = kindOf(mark), last = parts.at(-1); if (last?.[0] === kind) last[1] += text.slice(from, to); else parts.push([kind, text.slice(from, to)]); }); return parts.map(part => part.join(':')).join('|'); };
@@ -143,4 +143,15 @@ test('비율, 속성, 종류별 글', () => {
   assert.equal(apply('---\nauthorship: human\n---\n글', [[27, 'u']]), '---\nauthorship: mixed\n---\n글');
   assert.equal(apply('내 글', [[3, 'm']]), '내 글'); assert.equal(apply('---\nauthorship: human\n---\n가나', [[26, 'u'], [1, 'm'], [1, 'u']]), '---\nauthorship: mixed\n---\n가나');
   assert.equal(apply('---\nauthorship: 홍길동\n---\nAI', [[23, 'u'], [2, 'a']]), '---\nauthorship: 홍길동\n---\nAI'); assert.equal(propertyFor('', []), null);
+});
+
+test('다른 편집기에서는 알려 준 변경만 따로 읽는다', () => {
+  const classify = tr => tr.isUserEvent('set') ? { kind: 'changed' } : tr.annotation(Transaction.userEvent) === 'input.autocomplete' ? { kind: 'link' } : null;
+  const start = (text, runs) => { let state = EditorState.create({ doc: text, extensions: authorship({ classify }) }); return state.update({ effects: setMarks.of({ runs, origins: {} }) }).state; };
+  const kinds = state => { const parts = []; each(state.field(marks).runs, 0, state.doc.length, (from, to, mark) => { const text = state.sliceDoc(from, to); if (parts.at(-1)?.[0] === mark) parts.at(-1)[1] += text; else parts.push([mark, text]); }); return parts.map(part => part.join(':')).join('|'); };
+  let state = start('내가 쓴 줄\nAI가 쓴 줄\n끝', [[7, 'm'], [8, 'a'], [1, 'm']]), next = '새 줄\n내가 쓴 줄\nAI가 쓴 줄\n더한 줄\n끝';
+  state = state.update({ changes: { from: 0, to: state.doc.length, insert: next }, userEvent: 'set' }).state; assert.equal(kinds(state), 'u:새 줄\n|m:내가 쓴 줄\n|a:AI가 쓴 줄\n|u:더한 줄\n|m:끝');
+  // Another plugin that rewrites the whole note.
+  state = start('내가 쓴 줄\nAI가 쓴 줄\n끝', [[7, 'm'], [8, 'a'], [1, 'm']]).update({ changes: { from: 0, to: 16, insert: '# 제목\n내가 쓴 줄\n\nAI가 쓴 줄\n끝!' } }).state; assert.doesNotMatch(kinds(state), /m:[^|]*(제목|AI|!)/); assert.match(kinds(state), /m:내가 쓴 줄/); assert.match(kinds(state), /a:AI가 쓴 줄/);
+  state = start('[[나', [[3, 'm']]).update({ changes: { from: 0, to: 3, insert: '[[나의 노트]]' }, userEvent: 'input.autocomplete' }).state; assert.equal(kinds(state), 'm:[[나의 노트]]');
 });

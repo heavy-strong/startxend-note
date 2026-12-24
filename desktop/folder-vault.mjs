@@ -135,14 +135,14 @@ export class FolderVault {
    * list is never written again: text added since then would get in. Without the list there is no hint.
    */
   markFirst(notes) {
-    const file = this.inside('.folio/first-seen.json'), human = notes.filter(note => !note.readonly && claimsHuman(note.text)).map(note => [note, textHash(note.text)]);
-    if (!this.ownStat(file)) {
-      if (this.ownStat(path.join(this.own, 'authorship'))) return;
-      this.writeJson(file, { version: 1, hashes: [...new Set(human.map(([, hash]) => hash))].sort() });
-    }
-    const list = this.readJson(file)?.value, hashes = new Set(list?.version === 1 && Array.isArray(list.hashes) ? list.hashes : []);
+    const human = notes.filter(note => !note.readonly && claimsHuman(note.text)).map(note => [note, textHash(note.text)]);
+    if (this.isNew()) this.writeJson(this.inside('.folio/first-seen.json'), { version: 1, hashes: [...new Set(human.map(([, hash]) => hash))].sort() });
+    const hashes = this.firstSeen();
     for (const [note, hash] of human) if (hashes.has(hash)) note.first = true;
   }
+  /** Was this folder never opened with authorship before? */
+  isNew() { return !this.ownStat(path.join(this.own, 'first-seen.json')) && !this.ownStat(path.join(this.own, 'authorship')); }
+  firstSeen() { const list = this.readJson(this.inside('.folio/first-seen.json'))?.value; return new Set(list?.version === 1 && Array.isArray(list.hashes) ? list.hashes : []); }
   /** Give each note its record. A record whose note was renamed while Folio was closed is found by its text. */
   async attachRecords(notes) {
     const top = path.join(this.own, 'authorship');
@@ -238,6 +238,17 @@ export class FolderVault {
     this.watch(); // Before reading, so that a change during the scan is noticed.
     const { files, folders } = await this.list();
     this.watchFolders(folders);
+    const notes = await this.readNotes(files);
+    this.recordWork(() => this.markFirst(notes));
+    await this.attachRecords(notes).catch(error => this.onError(error));
+    this.recordWork(() => this.watchRecords());
+    this.ready = true;
+    // macOS drops events for a short time after a watcher starts, so look once more.
+    this.settling = setTimeout(() => { if (!this.closed) void this.refresh(); }, 1000);
+    if (this.pending.size || this.rescan) this.schedule();
+    return { root: this.root, name: path.basename(this.root), notes, folders, starred: this.readState().starred, trash: this.listTrash() };
+  }
+  async readNotes(files) {
     const notes = [];
     let next = 0;
     await Promise.all(Array.from({ length: 32 }, async () => {
@@ -250,14 +261,7 @@ export class FolderVault {
         } catch (error) { if (!gone(error)) notes.push(this.unreadable(rel, error)); }
       }
     }));
-    this.recordWork(() => this.markFirst(notes));
-    await this.attachRecords(notes).catch(error => this.onError(error));
-    this.recordWork(() => this.watchRecords());
-    this.ready = true;
-    // macOS drops events for a short time after a watcher starts, so look once more.
-    this.settling = setTimeout(() => { if (!this.closed) void this.refresh(); }, 1000);
-    if (this.pending.size || this.rescan) this.schedule();
-    return { root: this.root, name: path.basename(this.root), notes, folders, starred: this.readState().starred, trash: this.listTrash() };
+    return notes;
   }
 
   // ── Writing ──────────────────────────────────────────────────────────────

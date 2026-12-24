@@ -1,15 +1,21 @@
 // Keeps marks in step with a CodeMirror 6 editor. Only @codemirror/* is imported, never bundled for the
 // Obsidian plugin, because Obsidian provides the same instances.
 import { invertedEffects } from '@codemirror/commands';
-import { Annotation, EditorState, StateEffect, StateField, Transaction } from '@codemirror/state';
+import { Annotation, EditorState, Facet, StateEffect, StateField, Transaction } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin } from '@codemirror/view';
-import { confirmation, correction, describe, each, editedSentences, fill, kindOf, lengthOf, markAt, MINE, newId, originOf, paint, shared, slice, splice, UNKNOWN } from './core.js';
+import { confirmation, correction, describe, each, editedSentences, fill, follow, kindOf, lengthOf, markAt, MINE, newId, originOf, paint, shared, slice, splice, UNKNOWN } from './core.js';
 
 /**
  * Where text came from when the app itself inserted it: `{ kind, runs?, origins? }`.
  * external, template, format, link, task, rename, property. `runs` describe one inserted text exactly.
  */
 export const origin = Annotation.define();
+/**
+ * Says where the text of a transaction came from when the editor belongs to another app: a function that
+ * returns `{ kind }` as above or null. `changed` is text from outside: what stayed the same keeps its marks.
+ */
+const classifiers = Facet.define();
+const told = tr => { for (const classify of tr.startState.facet(classifiers)) { const found = classify(tr); if (found) return found; } return null; };
 /** What the last DOM event said about the text in this transaction. */
 export const evidence = Annotation.define();
 
@@ -119,12 +125,14 @@ function swapped(text, old, runs) {
 function insertedRuns(tr, runs, from, to, text, index, count) {
   const length = text.length, unknown = fill(length, UNKNOWN);
   if (!length) return [];
-  const event = tr.annotation(Transaction.userEvent), own = tr.annotation(origin), seen = tr.annotation(evidence);
+  const event = tr.annotation(Transaction.userEvent), own = tr.annotation(origin) ?? told(tr), seen = tr.annotation(evidence);
   if (event === 'undo' || event === 'redo') return restored(text, tr.effects.filter(effect => effect.is(deleted)).map(effect => effect.value));
   const old = tr.startState.doc.sliceString(from, to), oldRuns = slice(runs, from, to);
   // Text that was already there keeps its kind, for example when an input method rewrites a whole word.
   const around = middle => { const { head, tail } = shared(old, text); return [...slice(oldRuns, 0, head), ...middle(text.slice(head, length - tail)), ...slice(oldRuns, old.length - tail, old.length)]; };
+  const compared = () => old ? follow({ runs: oldRuns, origins: {} }, old, text).runs : unknown;
   if (own) {
+    if (own.kind === 'changed') return compared();
     if (own.runs) return lengthOf(own.runs) === length ? own.runs : unknown;
     if (own.kind === 'link' || own.kind === 'rename') return fill(length, markAt(runs, to > from ? from : Math.max(0, from - 1)) ?? UNKNOWN);
     if (own.kind === 'format' || own.kind === 'task') return around(part => fill(part.length, isStructure(part) ? MINE : UNKNOWN));
@@ -138,7 +146,7 @@ function insertedRuns(tr, runs, from, to, text, index, count) {
   if (event === 'input.copyline') return besideLine(text, tr.startState.doc, runs, from) ?? unknown;
   if (TYPED.has(event)) return around(part => fill(part.length, seen ? seen.mark ?? UNKNOWN : MINE)); // `events` has looked at how much came at once.
   if (STRUCTURE.has(event)) return around(part => fill(part.length, isStructure(part) ? MINE : UNKNOWN));
-  return around(part => fill(part.length, UNKNOWN));
+  return compared(); // Another plugin or a command, which may replace much more than it changes.
 }
 const removed = (tr, runs) => { const parts = []; tr.changes.iterChangedRanges((from, to) => { if (to > from) parts.push({ text: tr.startState.doc.sliceString(from, to), runs: slice(runs, from, to) }); }); return parts; };
 
@@ -216,7 +224,7 @@ function events({ onPaste }) {
       beforeinput(event) { if (/^insert(Replacement|FromYank|FromDrop|FromPaste)/.test(event.inputType)) during({ ...arrived('\0'), replaced: true }); else if (now?.replaced) now = null; },
     }),
     EditorState.transactionExtender.of(tr => {
-      if (!tr.docChanged || tr.annotation(evidence) || tr.annotation(origin)) return null;
+      if (!tr.docChanged || tr.annotation(evidence) || tr.annotation(origin) || told(tr)) return null;
       const event = tr.annotation(Transaction.userEvent), length = TYPED.has(event) ? typedLength(tr) : 0;
       // A corrected word is not worth a question, but it is not known who wrote it either.
       if (now) return { annotations: evidence.of(now.replaced && length <= BURST ? { mark: UNKNOWN } : now) };
@@ -227,7 +235,7 @@ function events({ onPaste }) {
       if (run && last.id) { seen.mark = 'u:' + last.id; seen.id = last.id; seen.origins = {}; } // Still the same text arriving: ask once.
       return { annotations: evidence.of(seen), effects: run && last.pieces.length ? paintMarks.of(mapPieces(last.pieces, tr.changes).map(({ from, to }) => ({ from, to, mark: seen.mark, expect: MINE }))) : [] };
     }),
-    EditorView.updateListener.of(update => { for (const tr of update.transactions) { const seen = tr.annotation(evidence); if (seen?.id && tr.docChanged && (tr.newDoc.length > 0)) { let added = ''; tr.changes.iterChanges((_a, _b, _c, _d, text) => { added += text.toString(); }); if (added.trim() && slicesWith(update.state.field(marks).runs, seen.mark)) onPaste?.(seen.id, added); } } }),
+    EditorView.updateListener.of(update => { for (const tr of update.transactions) { const seen = tr.annotation(evidence); if (seen?.id && tr.docChanged && (tr.newDoc.length > 0)) { let added = ''; tr.changes.iterChanges((_a, _b, _c, _d, text) => { added += text.toString(); }); if (added.trim() && slicesWith(update.state.field(marks).runs, seen.mark)) onPaste?.(seen.id, added, update.view); } } }),
   ];
 }
 const slicesWith = (runs, mark) => runs.some(([, item]) => item === mark);
@@ -290,5 +298,8 @@ const display = skip => ViewPlugin.define(view => ({
   update(update) { if (update.docChanged || update.viewportChanged || update.startState.field(marks) !== update.state.field(marks)) this.decorations = decorate(update.view, skip); },
 }), { decorations: plugin => plugin.decorations });
 
-/** Everything an editor needs. `onPaste(id, text)` runs when text of unknown origin arrives. */
-export const authorship = ({ onPaste, skip = () => 0 } = {}) => [marks, quickRun, undoable, events({ onPaste }), display(skip)];
+/**
+ * Everything an editor needs. `onPaste(id, text, view)` runs when text of unknown origin arrives. `skip(state)`
+ * is the length of the text at the start that shows no marks. `classify` is described above.
+ */
+export const authorship = ({ onPaste, skip = () => 0, classify } = {}) => [classify ? classifiers.of(classify) : [], marks, quickRun, undoable, events({ onPaste }), display(skip)];

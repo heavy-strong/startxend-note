@@ -1,6 +1,6 @@
 // Notes in memory and their files. Every disk operation runs one after another, and
 // text that did not come from us is merged, never overwritten.
-import { adopt, confirmation, declared, fill, follow, fromRecord, hasClaim, kindOf, lengthOf, overlay, paint, propertyChange, splice, toRecord, UNKNOWN } from './authorship/core.js';
+import { absorbed, adopt, confirmation, declared, fill, follow, fromRecord, hasClaim, kindOf, lengthOf, overlay, paint, propertyChange, splice, toRecord, UNKNOWN } from './authorship/core.js';
 import { changesBetween, distance, merge3 } from './shared/merge.js';
 import { invalidTitle, pathKey } from './shared/names.js';
 
@@ -116,13 +116,10 @@ export class NoteStore {
   }
   /** Another writer's record for a note. */
   absorbRecord(note, stored) {
-    const theirs = fromRecord(stored); if (!theirs) return;
-    const record = this.record(note), text = note.content, ours = this.marksOf(note), marks = adopt(ours, text, theirs, stored.text), same = stored.text === text;
-    record.stored = {}; record.ahead = same ? null : stored; // It may describe text that arrives in a moment.
+    const record = this.record(note), ours = this.marksOf(note), found = absorbed(ours, note.content, stored); if (!found) return;
+    const { marks, ahead, write } = found; record.stored = {}; record.ahead = ahead;
     if (marks !== ours) this.setMarks(note, marks);
-    // Their record took the place of ours. Write again only what it does not say, or two apps would never stop.
-    if (same ? adopt(theirs, text, marks, text) !== theirs : marks.runs.some(([, mark]) => kindOf(mark) !== UNKNOWN)) { record.savedMarks = null; this.schedule(); }
-    else record.savedMarks = marks;
+    if (write) { record.savedMarks = null; this.schedule(); } else record.savedMarks = marks;
     if (marks !== ours) this.on.marks(note);
   }
   /** Make text of unknown origin in these notes 내 글, or only what was marked human. Returns the number of notes and a way back. */
