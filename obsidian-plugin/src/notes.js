@@ -21,12 +21,12 @@ const sameMarks = (a, b) => a.runs === b.runs && a.origins === b.origins;
 
 export class Notes {
   /**
-   * `on.marks(note)`: show `note.marks`; `on.replace(note, text)`: put text into the editors, true if one took it;
+   * `on.shows(note)`: is it in an editor now; `on.marks(note)`: show `note.marks`; `on.replace(note, text)`: put text into the editors, true if one took it;
    * `on.copy(note, text, marks)`: keep text in a new note; `on.rewrite(path, change)`: change a file that is not
    * open, `change` gets its text; `on.orphan(note, kept)`: the file is gone and had unsaved text; `on.notice(text)`.
    */
   constructor(root, on = {}, { now = Date.now, storage = null } = {}) {
-    this.on = { marks() {}, replace: () => false, copy: async () => {}, rewrite: async () => false, orphan() {}, notice() {}, error() {}, ...on };
+    this.on = { shows: note => Boolean(note.shown), marks() {}, replace: () => false, copy: async () => {}, rewrite: async () => false, orphan() {}, notice() {}, error() {}, ...on };
     this.files = new FolderVault(root, { onError: error => this.on.error(error) });
     this.now = now; this.storage = storage; this.notes = new Map(); this.id = 'obsidian-' + randomUUID().slice(0, 8);
     this.saveDelay = SAVE_DELAY; this.recordRetry = RECORD_RETRY; this.moved = MOVED; this.missed = MISSED;
@@ -75,7 +75,7 @@ export class Notes {
     if (name !== rel) { this.unsaved[rel] = this.unsaved[name]; delete this.unsaved[name]; }
     return fromRecord(record, text);
   }
-  forgetOld() { for (const note of [...this.notes.values()].sort((a, b) => a.usedAt - b.usedAt)) { if (this.notes.size <= 100) return; if (!note.shown && !note.dirty && !this.recordDue(note)) this.drop(note); } }
+  forgetOld() { for (const note of [...this.notes.values()].sort((a, b) => a.usedAt - b.usedAt)) { if (this.notes.size <= 100) return; if (!this.on.shows(note) && !note.dirty && !this.recordDue(note)) this.drop(note); } }
   drop(note) { clearTimeout(note.timer); this.unwatch(note); if (this.notes.get(note.path) === note) this.notes.delete(note.path); }
   setMarks(note, marks) { if (sameMarks(marks, note.marks)) return; note.marks = marks; this.on.marks(note); this.saveSoon(note); }
   isClaimed(note) { return hasClaim(note.text, note.marks); }
@@ -204,10 +204,11 @@ export class Notes {
     const note = this.notes.get(rel); if (!note) return;
     const file = this.quiet(() => this.files.read(rel)); if (!file || file.readonly) return;
     note.disk = file.text;
+    // Nobody looks at it and nothing is unsaved: what is in the file is the note, also a version we once had.
+    if (!note.dirty && file.text !== note.text && !this.on.shows(note)) { this.changed(note, file.text); return; }
     if (!this.isOurs(note, file.text)) {
-      if (!note.shown) { this.changed(note, file.text); return; }
       // The editor usually takes it in within a moment. Obsidian misses a change that follows its own save closely.
-      this.setAside(note, file.text); this.after(this.missed, () => { if (!note.gone && (!note.dirty || note.bases.includes(note.text))) return this.bringBack(note); }); return; // While the person types, our next save does it.
+      this.setAside(note, file.text); this.after(this.missed, () => { if (!note.gone && !note.dirty && !this.on.shows(note)) return this.modified(note.path); if (!note.gone && (!note.dirty || note.bases.includes(note.text))) return this.bringBack(note); }); return; // While the person types, our next save does it.
     }
     this.accept(note, file.text); this.saveRecord(note); // Before the draft ends, so that Folio finds both.
     if (note.stash) await this.bringBack(note);
@@ -270,6 +271,8 @@ export class Notes {
     if (!conflict && text === note.text) return;
     const marks = overlay(follow(note.marks, note.text, conflict ? theirs : text), declared(conflict ? theirs : text, { property: false }));
     if (!conflict && this.on.replace(note, text)) return;
+    // The person has left the note: both texts belong into the file.
+    if (!conflict && !this.on.shows(note) && await this.on.rewrite(note.path, now => { const next = merge3(base, now, theirs); return next.conflict ? null : next.text; })) return;
     try { await this.on.copy(note, conflict ? theirs : text, marks); }
     catch (error) { this.on.error(error); const kept = this.quiet(() => this.keep(note, theirs)); this.on.notice(`“${note.path}”에 밖에서 쓴 글을 합치지 못했습니다. ${kept ? `${kept}에 보관했습니다.` : '보관하지도 못했습니다. 그 글을 쓴 프로그램에서 확인하세요.'}`); }
   }
