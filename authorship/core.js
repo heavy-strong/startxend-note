@@ -5,7 +5,7 @@
 // An origin is `{ kind, how, tool, model, time, source, text }`; `text` is what the AI originally wrote.
 // Runs are [length, mark] pairs that together cover the whole text, in UTF-16 units like the editor's positions.
 import { changesBetween } from '../shared/merge.js';
-import { frontmatter, maskCode } from '../notes.js';
+import { canAdd, frontmatter, maskCode } from '../notes.js';
 
 export const UNKNOWN = 'u', MINE = 'm';
 export const KINDS = { m: 'me', a: 'ai', q: 'quote', u: 'unknown' };
@@ -307,7 +307,7 @@ export function propertyChange(text, runs) {
   if (!front.length) return { from: 0, to: 0, insert: `---\nauthorship: ${value}\n---\n` };
   const head = text.slice(0, front.length), line = head.match(/^(authorship:)([^\n]*)$/mi);
   if (line) { const next = line[1] + ' ' + value; return line[2].trim().toLowerCase() === value ? null : { from: line.index, to: line.index + line[0].length, insert: next }; }
-  if (front.props.some(([key]) => key.toLowerCase() === 'authorship')) return null; // Written in a way we do not rewrite.
+  if (front.props.some(([key]) => key.toLowerCase() === 'authorship') || !canAdd(head)) return null; // Written in a way we do not rewrite.
   const close = head.lastIndexOf('---');
   return { from: close, to: close, insert: `authorship: ${value}\n` };
 }

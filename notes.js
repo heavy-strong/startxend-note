@@ -29,6 +29,9 @@ export function frontmatter(content) {
   return { props, length: match[0].length, lines: match[0].split('\n').length - 1 };
 }
 
+/** Can a line be added to these properties? `{a: 1}`, a list, or indented lines are read, but not written. */
+export const canAdd = head => { const first = head.split('\n').slice(1).find(line => line.trim() && !line.trim().startsWith('#')); return !first || /^(?:---|(?![{[]|- )\S)/.test(first); };
+
 const blank = text => text.replace(/[^\n]/g, ' ');
 /** Same length as the input, with code replaced by spaces: links and tags in code are not real. */
 export function maskCode(content) {

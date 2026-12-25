@@ -407,14 +407,21 @@ export class FolderVault {
       this.versions = null;
     } catch (error) { this.onError(error); } // Saving the note matters more.
   }
-  /** One more version of today, for a change that takes text out. Unlike `keepHistory` it must succeed. */
-  keepVersion(rel, baseHash, label) {
+  /** One more version of today, for a change by a command. Unlike `keepHistory` it must succeed. `most`: keep the first and the newest ones. */
+  keepVersion(rel, baseHash, label, most = 0) {
     const current = this.readBytes(this.file(rel)); if (!current?.bytes || hashOf(current.bytes) !== baseHash) return;
     const stem = [...path.basename(rel).replace(/\.md$/i, '')]; while (Buffer.byteLength(stem.join('')) > 180) stem.pop();
     const dir = this.ownFolder('history', localDay(), ...folderOf(rel).split('/').filter(Boolean)), file = path.join(dir, `${stem.join('')} (${label} ${randomUUID().slice(0, 4)}).md`);
     fs.writeFileSync(file, current.bytes, { flag: 'wx', mode: 0o600 }); this.versions?.push({ file, size: current.bytes.length });
     this.recordWork(() => { const record = this.recordFile(rel); if (fs.existsSync(record)) fs.copyFileSync(record, file.replace(/\.md$/, '.json')); });
+    if (most) this.thinVersions(dir, `${stem.join('')} (${label} `, most);
     return path.relative(this.root, file);
+  }
+  thinVersions(dir, start, most) {
+    try {
+      const list = fs.readdirSync(dir).filter(name => name.startsWith(start) && /^[0-9a-f]{4}\)\.md$/.test(name.slice(start.length))).map(name => ({ name, time: fs.statSync(path.join(dir, name)).mtimeMs })).sort((a, b) => a.time - b.time);
+      for (const { name } of list.slice(1, 1 + Math.max(0, list.length - most))) for (const file of [name, name.replace(/\.md$/, '.json')]) fs.rmSync(path.join(dir, file), { force: true });
+    } catch (error) { this.onError(error); }
   }
   /**
    * Is this exactly a version from the history? Then somebody put it back on purpose, however

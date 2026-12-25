@@ -5,8 +5,8 @@ import { parseArgs } from 'node:util';
 import { describe, each, KINDS, kindOf, originOf, percentages, shares } from '../authorship/core.js';
 import { frontmatter } from '../notes.js';
 import { decodeFile } from '../shared/filetext.js';
-import { Folder, findRoot } from './folder.js';
-import { append, block, blockEnd, callout, find, inCallout, othersIn, Refused, put, unclosed } from './text.js';
+import { ADDED, Folder, findRoot, REPLACED } from './folder.js';
+import { append, block, blockEnd, callout, find, inCallout, othersIn, put, Refused, shiftsProperties, swap, unclosed } from './text.js';
 
 const CODES = { failed: 1, usage: 2, 'no-folder': 3, 'not-found': 4, 'owner-text': 5, busy: 6, exists: 7, 'not-kept': 8, unreadable: 9 };
 const NOT_MINE = 'folio가 쓰는 글은 항상 AI 글로 기록됩니다. 내 글로 쓰거나 확정하는 방법은 없습니다. 확정은 사람이 Folio나 Obsidian에서 직접 합니다.';
@@ -33,7 +33,7 @@ ${NOT_MINE}
 
 종료 코드: 0 성공, 1 오류, 2 잘못된 사용, 3 쓸 수 없는 폴더나 경로, 4 노트나 글을 찾지 못함,
 5 AI가 쓴 기록이 없는 글이라서 거절, 6 저장하지 않은 글이 있어 쓰지 않음, 7 같은 이름의 노트가 있음,
-8 썼지만 남았는지 확인하지 못함(다시 쓰기 전에 읽어 보세요), 9 읽을 수 없는 노트나 기록`;
+8 썼지만 남지 않았거나 확인하지 못함(다시 쓰기 전에 읽어 보세요), 9 읽을 수 없는 노트나 기록`;
 const LIMIT = 20 * 1024 * 1024, RESTING = 60_000;
 const OPTIONS = { read: ['kinds'], search: ['kind', 'limit'], status: [], create: ['agent', 'model', 'text'], append: ['agent', 'model', 'text', 'heading'], replace: ['agent', 'model', 'text', 'passage', 'propose', 'replace-owner-text'] };
 const usage = message => new Refused('usage', message);
@@ -126,7 +126,8 @@ async function write(folder, command, name, values) {
     change = note => {
       const range = find(note.text, passage), others = othersIn(note.text, note.marks, range.from, range.to);
       if (others.length && !values['replace-owner-text']) throw new Refused('owner-text', `${others.every(kind => kind === 'ai-unrecorded') ? '노트에는 AI 글로 표시되어 있지만 누가 썼는지 기록이 없는 글이라서 바꾸지 않았습니다. 사람이 고친 부분이 있을 수 있습니다.' : `바꾸려는 글에 AI가 썼다는 기록이 없는 글이 있어서 바꾸지 않았습니다(${others.join(', ')}).`} 원문은 그대로 두고, 같은 명령에 --propose를 더해 그 문단 아래에 수정 제안으로 남기세요.`, { kinds: others });
-      const next = put(note, { ...range, insert: inCallout(note.text, range, body) }, who); if (unclosed(next.text) && !unclosed(note.text)) closed(next.text);
+      const add = swap(note.text, range, inCallout(note.text, range, body)); if (shiftsProperties(note.text, add)) throw usage('이렇게 바꾸면 노트의 속성 영역이 달라져 글이 가려지거나 속성이 깨집니다. 쓰지 않았습니다.');
+      const next = put(note, add, who); if (unclosed(next.text) && !unclosed(note.text)) closed(next.text);
       return next;
     };
   } else {
@@ -137,9 +138,9 @@ async function write(folder, command, name, values) {
       return put(note, add, { ...who, keepTop: /^>\s*\[!ai\]/im.test(add.insert) && !frontmatter(note.text).length && Date.now() - note.updated < RESTING });
     };
   }
-  const options = { version: command === 'replace' && !values.propose };
-  const first = command === 'create' ? await folder.add(rel, trimmed(raw) + '\n', who) : await folder.commit(rel, change, options);
-  const kept = await folder.keep(rel, first, change, body, options);
+  const adds = command !== 'replace' || values.propose;
+  const first = command === 'create' ? await folder.add(rel, trimmed(raw) + '\n', who) : await folder.commit(rel, change, { version: adds ? ADDED : REPLACED });
+  const kept = await folder.keep(rel, first, change, body, adds ? '' : passage);
   if (!kept.recorded) folder.warnings.push('노트는 저장했지만 출처 기록을 저장하지 못했습니다. 노트의 표시만 남아 있습니다. 다시 쓰지 마세요.');
   const done = { create: '만들었습니다', append: '더했습니다', replace: values.propose ? '제안을 더했습니다' : '바꿨습니다' }[command];
   return { data: { path: rel, agent: values.agent, recorded: kept.recorded, repaired: kept.repaired, ...(kept.kept && { previous: kept.kept }) }, plain: `${done}: ${rel}\n${kept.kept ? `이전 버전: ${kept.kept}\n` : ''}${kept.repaired ? '다른 앱이 덮어써서 다시 넣었습니다.\n' : ''}` };
