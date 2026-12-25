@@ -191,11 +191,13 @@ export function fromRecord(record, text = record?.text) {
 }
 /** The person said that a label was wrong; `how` stays when they confirm that text afterwards. */
 const isCorrected = (mark, origins) => origins[originOf(mark)]?.how === 'corrected';
+/** AI only because a callout or a property says so. Own text can stand there, too, and the text does not tell. */
+const isConcluded = (mark, origins) => ['callout', 'inline', 'property'].includes(origins[originOf(mark)]?.how);
 /** Which of two marks for the same character counts: the higher one, on both sides, so that two apps agree. */
-const weight = (mark, origins) => { const kind = kindOf(mark), fixed = isCorrected(mark, origins); return kind === MINE ? fixed ? 5 : originOf(mark) ? 2 : 1 : kind === UNKNOWN ? fixed ? 4 : isClaimed(mark, origins) ? .5 : 0 : 3; };
+const weight = (mark, origins) => { const kind = kindOf(mark), fixed = isCorrected(mark, origins); return kind === MINE ? fixed ? 5 : originOf(mark) ? 2 : 1 : kind === UNKNOWN ? fixed ? 4 : isClaimed(mark, origins) ? .5 : 0 : isConcluded(mark, origins) ? .7 : 3; };
 /**
  * Take in marks that another writer recorded. 출처 모름 may become what they declare. AI and 인용
- * change only if the person corrected the label there; `ours.origins` knows corrections undone here.
+ * change only if the person corrected the label there, or if they were only concluded from the text; `ours.origins` knows corrections undone here.
  */
 export function adopt(ours, text, theirs, theirText) {
   const same = theirText === text, pieces = [];

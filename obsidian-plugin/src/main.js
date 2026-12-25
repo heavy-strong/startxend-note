@@ -48,7 +48,7 @@ export default class FolioAuthorship extends Plugin {
   async start() {
     const { adapter } = this.app.vault, storage = { load: () => this.app.loadLocalStorage(UNSAVED), save: value => this.app.saveLocalStorage(UNSAVED, Object.keys(value).length ? value : null), seen: value => value ? this.app.saveLocalStorage(SEEN, true) : this.app.loadLocalStorage(SEEN) };
     const notes = new Notes(adapter.getBasePath(), {
-      marks: note => this.marksChanged(note), replace: (note, text) => this.replace(note, text), copy: (note, text, marks) => this.copy(note, text, marks),
+      shows: note => Boolean(this.editorOf(note)), marks: note => this.marksChanged(note), replace: (note, text) => this.replace(note, text), copy: (note, text, marks) => this.copy(note, text, marks),
       rewrite: (path, change) => this.rewrite(path, change), orphan: (note, kept) => this.orphan(note, kept), notice: text => new Notice(text, 10_000), error: error => console.error('Folio Authorship:', error),
     }, { storage });
     await notes.start(); if (this.stopped) { notes.close(); return; }
@@ -108,7 +108,8 @@ export default class FolioAuthorship extends Plugin {
   }
   marksChanged(note) { for (const [view, path] of this.views) if (path === note.path) this.put(view, note); this.showShares(); this.drawSoon(note.path); }
   drawSoon(path) { clearTimeout(this.drawTimer); this.drawTimer = setTimeout(() => this.app.workspace.iterateAllLeaves(leaf => { if (leaf.view instanceof MarkdownView && leaf.view.file?.path === path) this.redraw(leaf.view); }), 300); }
-  editorOf(note) { for (const [view, path] of this.views) if (path === note.path && view.dom.isConnected) return view; return null; }
+  /** An editor stays when the person goes on to another note, and is there but not in use in the reading view. */
+  editorOf(note) { for (const [view, path] of this.views) if (path === note.path && view.dom.isConnected && this.info(view)?.file?.path === path && this.viewOf(view)?.getMode() !== 'preview') return view; return null; }
   replace(note, text) {
     const view = this.editorOf(note); if (!view || view.state.doc.toString() !== note.text) return false;
     view.dispatch({ changes: edits(note.text, text), annotations: origin.of({ kind: 'changed' }) }); return true;
