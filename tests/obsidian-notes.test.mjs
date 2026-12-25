@@ -49,7 +49,7 @@ test('Obsidian이 덮어쓴 밖의 글을 되살린다', async t => {
   // Half of a file, an empty file and our own older version are no outside text.
   type(mine, notes, 'A'); type(mine, notes, 'B'); for (const text of ['', mine.disk.slice(0, 5), mine.text.slice(0, -1), mine.text.slice(0, 7)]) { put(root, '가.md', text); await sleep(80); assert.equal(mine.stash, null, JSON.stringify(text)); }
   // The same line changed on both sides: the other text becomes a note of its own.
-  await save(root, mine, notes); const base = mine.text; notes.edited(mine, base.replace('첫 줄', '첫째 줄'), follow(mine.marks, base, base.replace('첫 줄', '첫째 줄'))); put(root, '가.md', base.replace('첫 줄', '맨 첫 줄')); assert.ok(await until(() => mine.stash)); await save(root, mine, notes); assert.equal(told.copies.length, 1); assert.match(told.copies[0][0], /^맨 첫 줄/); assert.doesNotMatch(shown(...told.copies[0]), /m:[^|]*맨/);
+  await save(root, mine, notes); const base = mine.text; notes.edited(mine, base.replace('첫 줄', '첫째 줄'), follow(mine.marks, base, base.replace('첫 줄', '첫째 줄'))); put(root, '가.md', base.replace('첫 줄', '처음 줄')); assert.ok(await until(() => mine.stash)); await save(root, mine, notes); assert.equal(told.copies.length, 1); assert.match(told.copies[0][0], /^처음 줄/); assert.doesNotMatch(shown(...told.copies[0]), /m:[^|]*처음/);
 });
 test('Obsidian이 이미 받아들인 밖의 글을 지우면 되살리지 않는다', async t => {
   const root = tempFolder(t); put(root, '가.md', '첫 줄\n'); const { notes, told } = await plugin(t, root), mine = open(notes, '가.md'); type(mine, notes, '내 글\n');
@@ -97,4 +97,44 @@ test('Obsidian이 놓친 밖의 글도 편집 화면에 들어오고, 직접 쓴
   front('F'); put(root, '가.md', mine.disk + '밖4\n'); notes.beforeWrite('가.md'); await save(root, mine, notes); assert.equal(mine.text, '첫 줄ABCDEF\n\n끝\n밖1\n밖2\n밖3\n밖4\n'); assert.deepEqual(told.copies, []);
   // Written between our save and the report about it.
   await save(root, mine, notes); front('G'); notes.beforeWrite('가.md', mine.text); put(root, '가.md', mine.text + '밖5\n'); await notes.modified('가.md'); assert.ok(await until(() => mine.text === '첫 줄ABCDEFG\n\n끝\n밖1\n밖2\n밖3\n밖4\n밖5\n', 2000), mine.text); assert.deepEqual(told.copies, []);
+});
+test('같은 줄이나 옆 줄을 양쪽에서 고쳐도, 합친 노트에 두 글이 모두 있으면 충돌 노트를 만들지 않는다', async t => {
+  const root = tempFolder(t); put(root, '가.md', '첫 줄\n둘째 줄\n'); const { notes, told } = await plugin(t, root), mine = open(notes, '가.md');
+  const edit = text => notes.edited(mine, text, follow(mine.marks, mine.text, text));
+  /** `taken`: what Obsidian makes of both, or null if it did not see the change. */
+  const round = async (ours, theirs, taken, late = false) => { edit(ours); put(root, '가.md', theirs); if (late) { notes.changed(mine, taken); await notes.modified('가.md'); } else { assert.ok(await until(() => mine.stash)); await notes.modified('가.md'); if (taken) notes.changed(mine, taken); } await save(root, mine, notes); await sleep(30); await save(root, mine, notes); };
+  await round('첫 줄 내\n둘째 줄\n', '첫 줄 밖\n둘째 줄\n', '첫 줄 밖 내\n둘째 줄\n'); assert.equal(get(root, '가.md'), '첫 줄 밖 내\n둘째 줄\n');
+  await round('첫 줄 밖 내 글\n둘째 줄\n', '첫 줄 밖 내\n둘째 줄 밖2\n', '첫 줄 밖 내 글\n둘째 줄 밖2\n'); await round(mine.text.replace('글', '글!'), mine.disk.replace('첫', '맨 첫'), null); assert.equal(get(root, '가.md'), '맨 첫 줄 밖 내 글!\n둘째 줄 밖2\n');
+  await round(mine.text.replace('!', '! 가'), mine.disk.replace('!', '! 나'), mine.text.replace('!', '! 나 가'), true); assert.match(mine.text, /! 나 가\n/); assert.deepEqual(told.copies, []);
+  // Obsidian did not take it in: nothing may be called done.
+  await round(mine.text.replace('가\n', '가나\n'), mine.disk.replace('가\n', '가다\n'), null); assert.equal(told.copies.length, 1); assert.match(told.copies[0][0], /가다\n/);
+});
+test('한 글자를 쳤다 지우면 Obsidian의 저장 시간이 지난 뒤 알림을 끝낸다', async t => {
+  const root = tempFolder(t); put(root, '가.md', '글'); const { notes } = await plugin(t, root), mine = open(notes, '가.md'); type(mine, notes, '아'); assert.equal(drafts(root).length, 1); notes.edited(mine, '글', { runs: fill(1, 'u'), origins: {} });
+  await sleep(1200); assert.equal(drafts(root).length, 1); notes.now = () => Date.now() + 1500; assert.ok(await until(() => !drafts(root).length, 2500)); assert.ok(!mine.dirty);
+  notes.now = Date.now; type(mine, notes, '아'); notes.now = () => Date.now() + 4000; await sleep(1200); assert.equal(drafts(root).length, 1); // Text that is not in the file yet stays announced.
+});
+test('갑자기 꺼진 Obsidian의 알림 파일만 지운다', async t => {
+  const root = tempFolder(t), old = Date.now() - 120_000, file = (name, time, value = JSON.stringify({ version: 1, time, notes: ['가.md'] })) => { put(root, '.folio/drafts/' + name, value); fs.utimesSync(path.join(root, '.folio/drafts', name), time / 1000, time / 1000); };
+  file('obsidian-00000001.json', old); file('obsidian-00000002.json', old, '{깨짐'); file('obsidian-00000003.json', Date.now() - 10_000); file('other-program.json', old); file('obsidian-메모.json', old); await plugin(t, root); assert.deepEqual(drafts(root).sort(), ['obsidian-00000003.json', 'obsidian-메모.json', 'other-program.json'].sort());
+});
+test('처음에 .folio에 쓸 수 없던 폴더는 나중에 처음 여는 폴더로 보지 않는다', async t => {
+  const root = tempFolder(t), old = '---\nauthorship: human\n---\n옛 글'; put(root, '가.md', old); put(root, '.folio', '폴더가 아님'); let seen = null; const storage = { load: () => ({}), save() {}, seen: value => value ? (seen = value) : seen };
+  const first = await plugin(t, root, {}, { storage }); assert.ok(!first.notes.isClaimed(open(first.notes, '가.md'))); first.notes.close(); fs.rmSync(path.join(root, '.folio')); put(root, '가.md', old + '\nAI가 더한 줄');
+  const { notes } = await plugin(t, root, {}, { storage }); assert.ok(!notes.isClaimed(open(notes, '가.md'))); assert.deepEqual(JSON.parse(get(root, '.folio/first-seen.json')).hashes, []);
+});
+test('충돌 노트를 만들 수 없으면 밖의 글을 이전 버전 폴더에 두고 알린다', async t => {
+  const root = tempFolder(t); put(root, '가.md', '첫 줄'); const { notes, told } = await plugin(t, root, { copy: async () => { throw new Error('no space'); } }), mine = open(notes, '가.md'); notes.edited(mine, '첫 줄 내', follow(mine.marks, '첫 줄', '첫 줄 내')); put(root, '가.md', '첫 줄 밖'); assert.ok(await until(() => mine.stash)); await save(root, mine, notes);
+  assert.equal(told.notices.length, 1); const kept = told.notices[0].match(/\.folio\/history\/.*\.md/)[0]; assert.equal(get(root, kept), '첫 줄 밖');
+});
+test('Obsidian이 저장을 시작하면서 밖의 글만 보여 줘도 직접 쓴 글은 돌아온다', async t => {
+  const root = tempFolder(t); put(root, '가.md', '첫 줄\n\n끝\n'); const { notes, told } = await plugin(t, root), mine = open(notes, '가.md'), front = text => { const next = mine.text.replace('\n', text + '\n'); notes.edited(mine, next, { runs: [[mine.text.indexOf('\n'), 'u'], [text.length, 'm'], [mine.text.length - mine.text.indexOf('\n'), 'u']], origins: {} }); };
+  front('가6'); const typed = mine.text; put(root, '가.md', '첫 줄\n\n끝\n밖\n'); assert.ok(await until(() => mine.stash));
+  notes.beforeWrite('가.md', typed); notes.changed(mine, '첫 줄\n\n끝\n밖\n'); put(root, '가.md', typed); await notes.modified('가.md'); // The editor shows the file, then the typed text is written over it.
+  assert.ok(await until(() => mine.text === '첫 줄가6\n\n끝\n밖\n', 2000), mine.text); assert.equal(seen(mine), 'u:첫 줄|m:가6|u:\n\n끝\n밖\n'); assert.deepEqual(told.copies, []); await save(root, mine, notes); await sleep(50); assert.equal(get(root, '가.md'), '첫 줄가6\n\n끝\n밖\n');
+  // The same, but the save is already reported when the older view arrives.
+  const past = mine.text; front('나7'); const later = mine.text; put(root, '가.md', past + '밖2\n'); assert.ok(await until(() => mine.stash)); put(root, '가.md', later); mine.stash = null; await notes.modified('가.md'); assert.ok(!mine.dirty); notes.changed(mine, past + '밖2\n');
+  assert.ok(await until(() => mine.text === '첫 줄가6나7\n\n끝\n밖\n밖2\n', 2000), mine.text); assert.match(seen(mine), /^u:첫 줄가6\|m:나7\|/); await save(root, mine, notes); await save(root, mine, notes);
+  // Text that was saved and then deleted by another program does not come back.
+  assert.ok(!mine.dirty); put(root, '가.md', '첫 줄\n\n끝\n밖\n'); await notes.modified('가.md'); notes.changed(mine, '첫 줄\n\n끝\n밖\n'); await sleep(100); assert.equal(mine.text, '첫 줄\n\n끝\n밖\n');
 });

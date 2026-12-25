@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { copyLineDown, copyLineUp, history, moveLineDown, moveLineUp, redo, transposeChars, undo } from '@codemirror/commands';
 import { EditorSelection, EditorState, Transaction } from '@codemirror/state';
-import { answerPaste, authorship, copied, evidence, marks } from '../authorship/extension.js';
+import { answerPaste, authorship, copied, evidence, marks, typedText } from '../authorship/extension.js';
 import { declared, each, fromRecord, kindOf, lengthOf, toRecord } from '../authorship/core.js';
 
 const ROUNDS = Number(process.env.FUZZ_ROUNDS) || 80, STEPS = 120;
@@ -35,8 +35,8 @@ function session(seed) {
   let clip = null, pastes = 0;
   const copy = () => { cursors(1 + pick(3)); const parts = [], { ranges } = view.state.selection, picked = ranges.filter(item => !item.empty); let last = -1; for (const item of picked) parts.push([item.from, item.to]); if (!parts.length) for (const item of ranges) { const line = view.state.doc.lineAt(item.from); if (line.number > last) parts.push([line.from, Math.min(view.state.doc.length, line.to + 1)]); last = line.number; } clip = { inside: copied(view.state), truth: parts.flatMap(([from, to], i) => [...(i ? ['u'] : []), ...truth.slice(from, to)]) }; assert.equal(clip.truth.length, clip.inside.text.length); };
   const operations = {
-    type() { let { from, to } = range(); for (const char of one(WORDS)) { run(({ insert }) => all('m', insert.length), () => view.dispatch({ changes: { from, to, insert: char }, selection: { anchor: from + 1 }, userEvent: 'input.type', annotations: Transaction.time.of(clock += 100) })); from = to = from + 1; } },
-    enter() { const { from } = range(); run(() => ['m'], () => view.dispatch({ changes: { from, insert: '\n' }, userEvent: 'input.type' })); },
+    type() { let { from, to } = range(); for (const char of one(WORDS)) { run(({ insert }) => all('m', insert.length), () => view.dispatch({ changes: { from, to, insert: char }, selection: { anchor: from + 1 }, userEvent: 'input.type', annotations: [Transaction.time.of(clock += 100), typedText.of(char)] })); from = to = from + 1; } },
+    enter() { const { from } = range(); run(() => ['m'], () => view.dispatch({ changes: { from, insert: '\n' }, userEvent: 'input.type', annotations: typedText.of('\n') })); },
     paste() { const { from, to } = range(), kind = one(['a', 'a', 'q', 'u']), id = 'p' + ++pastes, insert = Array.from({ length: 1 + pick(3) }, () => one(LINES)).join('\n'); if (!insert) return; run(() => all(kind, insert.length), () => view.dispatch({ changes: { from, to, insert }, userEvent: 'input.paste', annotations: evidence.of({ mark: 'u:' + id, id, origins: { [id]: { kind: 'unknown', how: 'paste' } } }) })); if (kind !== 'u') answerPaste(view, id, kind); },
     copy, cut() { copy(); const ranges = view.state.selection.ranges.filter(item => !item.empty).map(({ from, to }) => ({ from, to })); if (ranges.length) run(() => [], () => view.dispatch({ changes: ranges, userEvent: 'delete.cut' })); },
     // As CodeMirror does it: one line for each cursor when the numbers agree.

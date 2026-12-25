@@ -3,15 +3,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { absorbed, adopt, confirmation, declared, follow, fromRecord, hasClaim, overlay, paint, saysMore, toRecord } from '../../authorship/core.js';
+import { absorbed, adopt, confirmation, declared, edits, follow, fromRecord, hasClaim, overlay, paint, saysMore, toRecord } from '../../authorship/core.js';
 import { FolderVault, textHash } from '../../desktop/folder-vault.mjs';
 import { claimsHuman } from '../../notes.js';
-import { changesBetween, distance, merge3 } from '../../shared/merge.js';
+import { distance, merge3 } from '../../shared/merge.js';
 import { pathKey } from '../../shared/names.js';
 
 const SAVE_DELAY = 1000, RECORD_RETRY = 30_000;
 const BEAT = 1000;         // Folio believes a draft file for 5 s.
 const GIVE_UP = 30_000;    // Obsidian saves after 2 s. Text that is still not in the file cannot be saved.
+const SAVED = 2500;        // Typed and taken back: after this time Obsidian has nothing left to write.
+const DEAD = 60_000;       // A draft file of an Obsidian that was killed.
 const OWN = 6000;          // How long a version we had may still turn up in the file.
 const MISSED = 700;        // After that, an outside change that the editor does not show will not come.
 const MOVED = 1500;        // A rename outside is reported as a new file and a deleted one.
@@ -32,13 +34,18 @@ export class Notes {
   }
   /** Must be done before the first record is written: the list of first seen notes is only made in a new folder. */
   async start() {
-    await this.guard(async () => {
+    const read = await this.guard(async () => {
       this.files.checkOwn();
-      if (this.files.isNew()) this.files.markFirst(await this.files.readNotes((await this.files.list()).files));
-      this.first = this.files.firstSeen();
+      if (this.files.isNew()) {
+        // What a folder that could not be written held the first time is not known any more: later text may be of others.
+        const notes = this.storage?.seen?.() ? [] : await this.files.readNotes((await this.files.list()).files);
+        this.files.markFirst(notes);
+      }
+      this.first = this.files.firstSeen(); return true;
     });
+    if (!read) this.quiet(() => this.storage?.seen?.(true));
     this.unsaved = this.storage?.load() ?? {};
-    this.watchRecords();
+    this.watchRecords(); this.quiet(() => this.clearDead());
   }
   async guard(work) { try { return await work(); } catch (error) { this.on.error(error); return null; } }
   after(delay, work) { const timer = setTimeout(() => { this.timers.delete(timer); if (!this.closed) void this.guard(work); }, delay); this.timers.add(timer); return timer; }
@@ -53,7 +60,7 @@ export class Notes {
     const recorded = stored && fromRecord(stored), first = !stored && claimsHuman(text) && this.first.has(textHash(text));
     let marks = recorded ? follow(recorded, stored.text, text) : declared(text, { first });
     if (recorded && marks !== recorded) marks = overlay(marks, declared(text, { property: false }));
-    const note = { path: rel, text, marks, saved: marks, stored: Boolean(stored), disk: text, bases: [text], dirty: false, typedAt: 0, usedAt: this.now(), recent: [], stash: null, ahead: null, watcher: null, timer: null };
+    const note = { path: rel, text, marks, saved: marks, stored: Boolean(stored), disk: text, bases: [text], dirty: false, typedAt: 0, usedAt: this.now(), recent: [], taken: [], outside: [], stash: null, ahead: null, watcher: null, timer: null };
     const waiting = this.waitingFor(rel, text); if (waiting) { note.marks = adopt(marks, text, waiting, text); note.saved = null; }
     this.notes.set(rel, note); if (note.saved === null) this.saveSoon(note);
     if (this.notes.size > 200) this.forgetOld();
@@ -94,12 +101,33 @@ export class Notes {
   /** Obsidian took in text from outside. What stayed the same keeps its marks. */
   changed(note, text) {
     if (text === note.text) return;
-    let marks = overlay(follow(note.marks, note.text, text), declared(text, { property: false }));
-    note.text = text; if (note.stash && this.contains(note.stash, text)) { this.accept(note, note.stash.text); note.stash = null; } else if (text === note.disk) this.accept(note, text);
+    let marks = overlay(follow(note.marks, note.text, text), declared(text, { property: false })); const before = note.text;
+    if (note.dirty || this.now() - note.typedAt < OWN) this.checkTyped(note, before, note.marks, text);
+    note.taken = [...note.taken.filter(item => this.now() - item.at < OWN).slice(-20), { before, after: text, at: this.now() }];
+    note.text = text; if (note.stash && this.contains(note.stash, text, before)) { this.accept(note, note.stash.text); note.stash = null; } else if (text === note.disk) this.accept(note, text);
     const record = note.ahead?.text === text ? note.ahead : this.quiet(() => this.files.historyRecord(note.path, text)), found = record && absorbed(marks, text, record);
     if (found) { marks = found.marks; note.ahead = null; }
     this.setMarks(note, marks); if (note.dirty && text === note.disk) { this.settled(note); this.beat(); }
   }
+  /**
+   * When Obsidian starts to save while it is still reading a change from outside, it shows the file as it was,
+   * without what was typed since the last save. The next save would then take that text out of the file.
+   */
+  checkTyped(note, typed, marks, text) {
+    const base = this.startOf(note, text); if (typed === base || this.contains({ base, text: typed }, text, base)) return;
+    const pieces = edits(base, typed).flatMap(change => change.insert.split('\n')).filter(line => line.trim()), count = (whole, part) => whole.split(part).length - 1;
+    // Obsidian puts both together in its own way. Only the file as another program wrote it lacks the typed text.
+    if (!pieces.length || !(note.outside.includes(text) || pieces.every(piece => count(text, piece) <= count(base, piece)))) return;
+    // Saved already: then only a view that is older than the file lacks it. Otherwise another program took it out.
+    if (!note.dirty) { const file = this.quiet(() => this.files.read(note.path)); if (!file?.text || file.readonly || file.text === text || !this.contains({ base, text: typed }, file.text, base)) return; }
+    this.after(0, async () => {
+      if (note.gone || this.contains({ base, text: typed }, note.text, base)) return;
+      const { text: both, conflict } = merge3(base, note.text, typed); if (!conflict && both === note.text) return;
+      if (conflict || !this.on.replace(note, both)) await this.on.copy(note, typed, marks); else this.setMarks(note, adopt(note.marks, note.text, marks, typed));
+    });
+  }
+  /** The version that somebody who wrote `text` has started from. */
+  startOf(note, text) { return note.bases.reduce((best, item) => { const away = distance(item, text); return !best || away < best.away ? { item, away } : best; }, null)?.item ?? ''; }
   quiet(work) { try { return work(); } catch (error) { this.on.error(error); return null; } }
   /** Make text of unknown origin 내 글, or only what was marked human when the folder was new. */
   confirm(note, { claimed = false } = {}) {
@@ -152,13 +180,22 @@ export class Notes {
   /** Tell other programs which notes hold unsaved text. At once for the first letter, then once a second. */
   beat() {
     clearTimeout(this.beating); this.timers.delete(this.beating); if (this.closed) return;
-    for (const note of this.notes.values()) if (note.dirty && this.now() - note.typedAt > GIVE_UP) this.settled(note);
+    for (const note of this.notes.values()) if (note.dirty && this.now() - note.typedAt > (note.text === note.disk ? SAVED : GIVE_UP)) this.settled(note);
     const notes = [...this.notes.values()].filter(note => note.dirty).map(note => note.path);
     this.quiet(() => {
       if (notes.length) { this.files.ownFolder('drafts'); this.drafts = this.files.inside(`.folio/drafts/${this.id}.json`); this.files.writeJson(this.drafts, { version: 1, time: this.now(), notes }); }
       else this.clearDrafts();
     });
     if (notes.length) this.beating = this.after(BEAT, () => this.beat());
+  }
+  /** Files of an Obsidian that ended without warning. Others ignore them after a few seconds. */
+  clearDead() {
+    const dir = path.join(this.files.own, 'drafts'); if (!this.files.ownStat(dir)) return;
+    for (const name of fs.readdirSync(dir)) {
+      if (!/^obsidian-[0-9a-f]{8}\.json$/.test(name)) continue;
+      const file = path.join(dir, name), stat = fs.lstatSync(file), time = this.files.readJson(file)?.value?.time;
+      if (stat.isFile() && this.now() - stat.mtimeMs > DEAD && !(this.now() - time < DEAD)) fs.rmSync(file, { force: true });
+    }
   }
   clearDrafts() { if (this.drafts) fs.rmSync(this.drafts, { force: true }); this.drafts = ''; }
   settled(note) { note.dirty = false; this.unwatch(note); }
@@ -204,18 +241,27 @@ export class Notes {
   /** Keep a version from outside until the editor has its changes. Its writer started from the closest text we both had. */
   setAside(note, text) {
     if (note.stash?.text === text) return;
-    const base = note.bases.reduce((best, item) => { const away = distance(item, text); return !best || away < best.away ? { item, away } : best; }, null)?.item ?? '';
+    note.outside = [...note.outside.slice(-4), text]; const base = this.startOf(note, text);
     // An earlier one that this one does not contain was written over, too.
-    if (note.stash && !this.contains(note.stash, text)) { const { stash } = note; note.stash = null; this.after(0, () => this.bringBack(note, stash)); }
-    if (this.contains({ base, text }, note.text)) return;
+    if (note.stash && !this.contains(note.stash, text, note.stash.base)) { const { stash } = note; note.stash = null; this.after(0, () => this.bringBack(note, stash)); }
+    if (this.contains({ base, text }, note.text) || note.taken.some(item => this.contains({ base, text }, item.after, item.before))) { this.accept(note, text); return; }
     note.stash = { base, text };
   }
-  /** Has `now` the changes that lead from `base` to `text`? */
-  contains({ base, text }, now) {
-    const merged = merge3(base, now, text); if (!merged.conflict) return merged.text === now;
+  /**
+   * Has `now` the changes that lead from `base` to `text`? `before` is what the editor showed until it took
+   * something in from outside: every piece of text has to be there more often than in that.
+   */
+  contains({ base, text }, now, before = null) {
+    const merged = merge3(base, now, text); if (!merged.conflict && merged.text === now) return true;
+    const count = (whole, part) => whole.split(part).length - 1, lines = part => part.split('\n').filter(line => line.trim());
+    if (before !== null) {
+      const pieces = new Map(); for (const { insert } of edits(base, text)) for (const line of lines(insert)) pieces.set(line, (pieces.get(line) ?? 0) + 1);
+      return pieces.size > 0 && [...pieces].every(([piece, times]) => count(now, piece) >= count(before, piece) + times);
+    }
+    if (!merged.conflict) return false;
     // Both sides wrote at the same place. Obsidian puts such lines one after the other.
-    const count = (whole, line) => whole.split('\n').filter(item => item === line).length, changes = changesBetween(base, text), lines = part => part.split('\n').filter(line => line.trim());
-    const news = changes.flatMap(change => lines(change.insert)); return news.length > 0 && news.every(line => count(text, line) && count(now, line) >= count(text, line));
+    const whole = (all, line) => all.split('\n').filter(item => item === line).length, news = edits(base, text).flatMap(change => lines(change.insert));
+    return news.length > 0 && news.every(line => whole(text, line) && whole(now, line) >= whole(text, line));
   }
   /** Put the changes of a version that nobody here has seen back into the note. */
   async bringBack(note, stash = note.stash) {
@@ -223,7 +269,9 @@ export class Notes {
     const { base, text: theirs } = stash, { text, conflict } = merge3(base, note.text, theirs);
     if (!conflict && text === note.text) return;
     const marks = overlay(follow(note.marks, note.text, conflict ? theirs : text), declared(conflict ? theirs : text, { property: false }));
-    if (conflict || !this.on.replace(note, text)) await this.on.copy(note, conflict ? theirs : text, marks);
+    if (!conflict && this.on.replace(note, text)) return;
+    try { await this.on.copy(note, conflict ? theirs : text, marks); }
+    catch (error) { this.on.error(error); const kept = this.quiet(() => this.keep(note, theirs)); this.on.notice(`“${note.path}”에 밖에서 쓴 글을 합치지 못했습니다. ${kept ? `${kept}에 보관했습니다.` : '보관하지도 못했습니다. 그 글을 쓴 프로그램에서 확인하세요.'}`); }
   }
 
   // ── Files that come, go and move ─────────────────────────────────────────
@@ -258,9 +306,9 @@ export class Notes {
       await new Promise(resolve => setTimeout(resolve, 50));
     }
   }
-  keep(note) {
+  keep(note, text = note.text) {
     const day = new Date(this.now()), name = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
-    const file = path.join(this.files.ownFolder('history', name), `저장하지 않은 글 ${randomUUID().slice(0, 8)}.md`); fs.writeFileSync(file, note.text, { flag: 'wx', mode: 0o600 }); return path.relative(this.files.root, file);
+    const file = path.join(this.files.ownFolder('history', name), `저장하지 않은 글 ${randomUUID().slice(0, 8)}.md`); fs.writeFileSync(file, text, { flag: 'wx', mode: 0o600 }); return path.relative(this.files.root, file);
   }
 
   /** Nothing of ours stays behind except records that are already written. */

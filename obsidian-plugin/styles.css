@@ -16,6 +16,7 @@ body.theme-dark { --folio-ai-ink: #c4b0ff; --folio-quote: #7d8a83; --folio-unkno
 .markdown-rendered :is(td, th).folio-line { box-shadow: none; }
 .markdown-rendered :is(td, th).folio-line::before { left: 0; }
 .cm-table-widget .table-cell-wrapper.folio-line::before { left: -5px; }
+.cm-callout .folio-line::before { left: 0; z-index: 1; }
 .markdown-rendered li.folio-line::before { left: calc(-1 * var(--list-indent, 2.25em) - 4px); }
 .markdown-source-view.mod-cm6 .cm-line[data-from]::after, .folio-line[data-folio-from]::after { content: attr(data-from) attr(data-folio-from); font: 10px/1.6 var(--font-interface); color: var(--folio-label); margin-left: 10px; white-space: nowrap; pointer-events: none; user-select: none; }
 .markdown-source-view.mod-cm6 .cm-line.line-from-ai[data-from]::after, .folio-line-ai[data-folio-from]::after { color: var(--folio-ai-ink); }
@@ -29,4 +30,5 @@ body[data-folio-show=off] .markdown-source-view.mod-cm6 .cm-line:is(.line-from-a
 body[data-folio-show=off] .markdown-source-view.mod-cm6 .cm-line[data-from]::after, body[data-folio-show=off] .folio-line::after, body[data-folio-show=m] .folio-line::after { content: none; }
 body[data-folio-show=off] .markdown-source-view.mod-cm6 .cm-line.HyperMD-quote { box-shadow: none; }
 body[data-folio-show=off] .markdown-rendered pre.folio-line { border-left: 0; }
-.folio-ask { position: absolute; left: 0; right: 0; bottom: 0; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 24px; background: var(--background-primary); border-top: 1px solid var(--background-modifier-border); font-size: var(--font-ui-small); }
+/* Obsidian's status bar lies over the right end of the lowest line of the window. */
+.folio-ask { position: absolute; left: 0; right: 0; bottom: 0; z-index: 20; margin-bottom: var(--folio-ask-up, 0); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 24px; background: var(--background-primary); border-top: 1px solid var(--background-modifier-border); font-size: var(--font-ui-small); }

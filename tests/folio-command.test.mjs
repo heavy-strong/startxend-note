@@ -6,7 +6,10 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { declared, each, fromRecord, kindOf, originOf } from '../authorship/core.js';
+import { Folder } from '../cli/folder.js';
+import { append, fate, put as addText } from '../cli/text.js';
 import { textHash } from '../desktop/folder-vault.mjs';
+import { frontmatter } from '../notes.js';
 import { Notes } from '../obsidian-plugin/src/notes.js';
 import { files, openStore, sleep, tempFolder, until } from './helpers.mjs';
 
@@ -177,4 +180,82 @@ test('Folio가 열려 있을 때 쓴 글은 AI 글로 들어가고, 입력하던
   const root = folder(t, { '가.md': '첫 줄\n\n끝\n' }), { store, note } = await openStore(t, root); const typed = '첫 줄 입력\n\n끝\n';
   const run = write(root, ['append', '가'], 'AI 글', { env: { FOLIO_SETTLE_MS: '2500' } }); await sleep(30); store.edit(note('가'), typed, { runs: [[3, 'u'], [3, 'm'], [4, 'u']], origins: {} }); ok(await run); await store.flush();
   assert.ok(await until(() => note('가').content === get(root, '가.md') && note('가').content.includes('AI 글'))); assert.ok(note('가').content.includes('첫 줄 입력')); let marks = store.marksOf(note('가')), text = note('가').content, seen = {}; each(marks.runs, 0, text.length, (from, to, mark) => { (seen[kindOf(mark)] ??= []).push(text.slice(from, to)); }); assert.deepEqual(seen.m, [' 입력']); assert.ok(seen.a.join('').includes('AI 글'));
+});
+test('속성이 있는 노트에 쓸 때 주인이 쓴 속성은 그대로다: 끝 줄바꿈, CRLF, 빈 본문, 빈칸만 있는 본문', async t => {
+  const root = folder(t), OURS = /^(authorship|ai_agents|ai_updated)$/, plain = text => text.replace(/^\ufeff/, '').replace(/\r\n/g, '\n'), owned = text => frontmatter(plain(text)).props.filter(([key]) => !OURS.test(key));
+  const fronts = ['---\ntags: a\n---', '---\ntags:\n  - a\n  - b\n제목: "가: 나"\n---', '---\n---', '---\nauthorship: ai\ntags: a\n---', '---\n{a: 1}\n---', '---\n  a: 1\n---', '---\n# 설명\na: |\n  긴 글\n  둘째\n---'], bodies = ['', '\n', '\n\n', '\n  \n', '\n   ', '\n본문', '\n본문\n', '\n\n# 제목\n\n본문\n'];
+  const cases = fronts.flatMap((front, f) => bodies.flatMap((text, b) => [false, true].map(crlf => ({ name: `노트 ${f} ${b} ${crlf ? 'crlf' : 'lf'}`, front, text: crlf ? (front + text).replace(/\n/g, '\r\n') : front + text, crlf }))));
+  const check = (item, before, how, after = get(root, item.name + '.md')) => {
+    const text = plain(after), head = text.slice(0, frontmatter(text).length), said = `${how} ${JSON.stringify([before, after])}`;
+    assert.ok(head.endsWith('\n---\n'), said); assert.deepEqual(owned(after), owned(before), said); if (item.crlf) assert.ok(!/[^\r]\n/.test(after), said); assert.ok(text.slice(head.length).includes('에이전트 글'), said); assert.ok(!/^---$/m.test(text.slice(head.length)), said);
+    for (const line of item.front.split('\n')) if (!/^authorship/.test(line)) assert.ok(head.split('\n').includes(line), said);
+    if (/^---\n(\{|  a)/.test(item.front)) assert.equal(head, item.front + '\n', said); // A form to which no line can be added.
+    for (const line of plain(before).slice(frontmatter(plain(before)).length).split('\n')) if (line.trim()) assert.ok(text.slice(head.length).split('\n').includes(line), said);
+    return after;
+  };
+  const each10 = async (list, work) => { for (let i = 0; i < list.length; i += 6) await Promise.all(list.slice(i, i + 6).map(work)); };
+  // Every form in memory, and a part of them as real files.
+  const who = { id: 'x1', agent: 'claude', time: '2026-12-01T00:00:00.000Z', day: '2026-12-01' };
+  for (const item of cases) for (const heading of item.text.includes('# 제목') ? [null, '제목'] : [null]) { const text = plain(item.text), note = { text, marks: declared(text) }; check({ ...item, crlf: false }, text, 'text', addText(note, append(note, '에이전트 글', heading, who), who).text); }
+  const real = cases.filter((_, i) => i % 7 === i / 7 % 7 || i < 4); for (const item of real) put(root, item.name + '.md', item.text); const fast = { env: { FOLIO_SETTLE_MS: '60', FOLIO_WAIT_MS: '60000' } };
+  await each10(real, async item => { ok(await write(root, ['append', item.name], '에이전트 글', fast)); check(item, item.text, 'append'); });
+  const some = cases.filter((_, i) => i % 11 === 5), passage = path.join(root, '.folio/p.txt'); fs.writeFileSync(passage, '에이전트 글');
+  for (const args of [['append'], ['replace', '--passage', passage, '--propose']]) await each10(some, async item => { put(root, item.name + '.md', item.text.replace(/본문/g, '본문 에이전트 글')); if (args[0] === 'replace' && !item.text.includes('본문')) return; const before = get(root, item.name + '.md'); ok(await write(root, [args[0], item.name, ...args.slice(1)], '에이전트 글 둘', fast)); check(item, before, args.join()); });
+  put(root, '바꿀 노트.md', '---\ntags: a\n---'); ok(await write(root, ['append', '바꿀 노트'], '에이전트 글', fast)); ok(await write(root, ['replace', '바꿀 노트', '--passage', passage], '에이전트 글 둘', fast)); check({ name: '바꿀 노트', front: '---\ntags: a\n---' }, '---\ntags: a\n---', 'replace');
+});
+test('방금 쓴 글을 사람이 고치거나 되돌리면 다시 넣지 않는다', async t => {
+  const root = folder(t), passage = path.join(root, '.folio/p.txt'), now = name => get(root, name + '.md'), slow = { env: { FOLIO_SETTLE_MS: '1200' } };
+  const during = async (args, input, change) => { const name = args[1], before = now(name), run = write(root, args, input, slow); assert.ok(await until(() => now(name) !== before)); await sleep(150); const text = change(now(name), before); fs.writeFileSync(path.join(root, name + '.md'), text); return { result: await run, text, left: now(name) }; };
+  // A correction in a note that says AI without a callout.
+  put(root, '빈.md', ''); let done = await during(['append', '빈'], '회의는 화요일에 한다', text => text.replace('화요일에', '수요일 오후에')); ok(done.result); assert.equal(done.left, done.text); assert.equal(done.result.json.repaired, 0);
+  put(root, '빈 노트.md', ''); done = await during(['append', '빈 노트'], '다음 회의 장소는 삼층', text => text.replace('다음 회의 장소는 삼층', '전혀 다른 말')); assert.equal(done.left, done.text); assert.equal(done.result.code, 8); // Nobody knows whether this was a correction.
+  // The passage of a replace.
+  fs.writeFileSync(passage, '회의는 수요일 오후에 한다'); record(root, '교체', '앞 문장. 회의는 수요일 오후에 한다. 뒤 문장.\n', [[6, 'me'], [14, 'ai', 'x1'], [8, 'me']], { x1: { kind: 'ai', tool: 'codex' } });
+  done = await during(['replace', '교체', '--passage', passage], '회의는 목요일에 한다', text => text.replace('목요일에', '금요일에')); ok(done.result); assert.equal(done.left, done.text);
+  // Taken back: the person wins, and what was the person's own text still is.
+  const old = '앞 문장. 회의는 수요일 오후에 한다. 뒤 문장.\n'; record(root, '되돌림', old, [[6, 'me'], [14, 'ai', 'x1'], [8, 'me']], { x1: { kind: 'ai', tool: 'codex' } }); const kinds = shown(root, '되돌림');
+  done = await during(['replace', '되돌림', '--passage', passage], '회의는 목요일에 한다', (_text, before) => before); assert.equal(done.result.code, 8); assert.match(done.result.json.message, /되돌/); assert.equal(done.left, old); assert.equal(shown(root, '되돌림'), kinds);
+  done = await during(['append', '되돌림'], '더한 글', text => text.replace(/\n+> \[!ai\][^]*$/, '\n')); assert.equal(done.result.code, 8); assert.equal(done.left, done.text);
+  // Two commands that take each other back end soon.
+  record(root, '둘', '하나\n', [[3, 'ai', 'x1']], { x1: { kind: 'ai', tool: 'codex' } }); const a = path.join(root, '.folio/a.txt'), b = path.join(root, '.folio/b.txt'); fs.writeFileSync(a, '하나'); fs.writeFileSync(b, '다른 것'); const first = write(root, ['replace', '둘', '--passage', a], '다른 것', slow); assert.ok(await until(() => now('둘').includes('다른'))); await write(root, ['replace', '둘', '--passage', b], '하나', slow); assert.equal((await first).code, 8); assert.ok(now('둘').includes('하나')); assert.ok(fs.readdirSync(path.join(root, '.folio/history'), { recursive: true }).filter(name => /둘.*\.md$/.test(name)).length <= 3);
+});
+test('쓴 직후 다른 노트가 같은 이름을 쓰면 그 노트에는 쓰지 않는다', async t => {
+  const root = folder(t, { '가.md': '# 원래 노트\n\n첫 문단\n둘째 문단\n' }), run = write(root, ['append', '가'], 'AI 글', { env: { FOLIO_SETTLE_MS: '1200' } }); assert.ok(await until(() => get(root, '가.md').includes('AI 글')));
+  fs.renameSync(path.join(root, '가.md'), path.join(root, '옮김.md')); fs.writeFileSync(path.join(root, '가.md'), '새로 쓰는 노트\n'); assert.equal((await run).code, 8); assert.equal(get(root, '가.md'), '새로 쓰는 노트\n'); assert.ok(get(root, '옮김.md').includes('AI 글'));
+});
+test('마지막 줄을 입력하는 동안 더해도 충돌 노트가 없고, 같은 자리의 충돌은 명령 하나에 노트 하나다', async t => {
+  const root = folder(t, { '가.md': '첫 줄\n\n끝' }), { store, note } = await openStore(t, root); let typed = '끝', going = true;
+  const typing = (async () => { for (let i = 0; going; i++) { const now = note('가').content, next = typed + '가나다라마바사'[i % 7], at = now.indexOf(typed), text = now.slice(0, at) + next + now.slice(at + typed.length); store.edit(note('가'), text, { runs: [[text.length, 'u']], origins: {} }); typed = next; await sleep(90); } })();
+  await sleep(400); ok(await write(root, ['append', '가'], 'AI 글', { env: { FOLIO_SETTLE_MS: '2000' } })); going = false; await typing; await store.flush(); assert.deepEqual(files(root), ['가.md']); assert.ok(get(root, '가.md').includes(typed + '\n')); assert.equal(get(root, '가.md').split('AI 글').length, 2);
+  // An old program writes again and again into the replaced files, each time something else at the same place.
+  const other = folder(t); record(other, '나', '첫 문장\n', [[5, 'ai', 'x1']], { x1: { kind: 'ai', tool: 'codex' } }); const passage = path.join(other, '.folio/p.txt'); fs.writeFileSync(passage, '첫 문장'); const own = path.join(other, '나.md');
+  const f = new Folder(other), change = to => now => ({ ...now, text: now.text.replace(/문장.*/, to), marks: { runs: [[now.text.replace(/문장.*/, to).length, 'u']], origins: {} } }), last = await f.commit('나.md', change('문장 하나'));
+  for (const text of ['문장 둘', '문장 셋', '문장 넷']) await f.takeLate('나.md', last.note.text, { text: `첫 ${text}\n` }); await f.close(); const copies = files(other).filter(name => name.includes('충돌')); assert.equal(copies.length, 1); assert.ok(get(other, copies[0]).includes('넷')); assert.ok(fs.readdirSync(path.join(other, '.folio/history'), { recursive: true }).some(name => name.includes('충돌'))); assert.ok(get(other, '나.md').includes('하나')); assert.ok(own);
+});
+test('바꿀 글의 앞뒤 빈 줄과 노트의 구조는 그대로 둔다', async t => {
+  const root = folder(t), file = path.join(root, '.folio/p.txt'), swap = (name, passage, text) => { fs.writeFileSync(file, passage); return write(root, ['replace', name, '--passage', file], text); }, ai = { x1: { kind: 'ai', tool: 'codex' } };
+  const text = '내 글\n\nAI 문장\n\n## 내 제목\n'; record(root, '가', text, [[5, 'me'], [7, 'ai', 'x1'], [8, 'me']], ai);
+  ok(await swap('가', 'AI 문장\n\n', 'x')); assert.ok(get(root, '가.md').includes('내 글\n\nx\n\n## 내 제목\n')); ok(await swap('가', '\n\nx\n\n', 'y\n\n\n')); assert.ok(get(root, '가.md').includes('내 글\n\ny\n\n## 내 제목\n'));
+  // A new first line that would turn the text below it into properties, or hide it.
+  const line = 'AI 첫 줄\n내 글\n\n---\n\n끝\n'; record(root, '나', line, [[7, 'ai', 'x1'], [line.length - 7, 'me']], ai);
+  for (const bad of ['---', '글 %% 주석', '글 <!-- 주석']) { const result = await swap('나', 'AI 첫 줄', bad); assert.equal(result.code, 2, bad); assert.equal(get(root, '나.md'), line); assert.equal((await write(root, ['append', '나'], bad === '---' ? '```\n열림' : bad)).code, 2, bad); }
+  ok(await swap('나', 'AI 첫 줄', '`%%` 두 개와 %% 닫힌 주석 %%')); assert.ok(get(root, '나.md').includes('내 글\n\n---\n\n끝\n'));
+  assert.equal((await write(root, ['append', '가'.repeat(300)], '글')).code, 2); assert.equal((await write(root, ['create', '나'.repeat(300)], '글')).code, 2);
+});
+test('있는 노트를 바꾸면 더할 때도 이전 버전을 남긴다. 자주 더해도 하루에 정한 수만 남는다', async t => {
+  const root = folder(t, { '가.md': '내 글\n' }), day = path.join(root, '.folio/history', TODAY); const first = ok(await write(root, ['append', '가'], '글 1')); assert.equal(get(root, first.json.previous), '내 글\n');
+  const f = new Folder(root), before = get(root, '가.md'); for (let i = 0; i < 40; i++) f.files.keepVersion('가.md', f.files.read('가.md').hash, '추가 전', 20);
+  const names = fs.readdirSync(day).filter(name => /^가 \(추가 전 .*\.md$/.test(name)); assert.equal(names.length, 20); assert.ok(fs.existsSync(path.join(root, first.json.previous))); assert.equal(fs.readdirSync(day).filter(name => /^가 \(추가 전 .*\.json$/.test(name)).length <= 20, true); assert.equal(get(root, '가.md'), before); await f.close();
+});
+test('덮어쓰인 글과 비슷한 글을 다른 에이전트가 더해도 내 글이 남았다고 하지 않는다', async t => {
+  const root = folder(t, { '가.md': '첫 줄\n\n끝\n' }), file = path.join(root, '가.md'), run = write(root, ['append', '가'], '에이전트 글 3번'); assert.ok(await until(() => get(root, '가.md').includes('3번')));
+  fs.writeFileSync(file, '첫 줄 입력\n\n끝\n'); const f = new Folder(root), who = f.who({ agent: 'claude' }); await f.commit('가.md', note => addText(note, append(note, '에이전트 글 4번', null, who), who)); await f.close();
+  ok(await run); for (const text of ['> 에이전트 글 3번\n', '> 에이전트 글 4번\n', '첫 줄 입력\n']) assert.equal(get(root, '가.md').split(text).length, 2, text);
+});
+test('무슨 일이 있었는지: 덮어썼을 때만 다시 넣는다', () => {
+  const mine = '내 글 앞. 내 문장 뒤.\n', callout = '\n\n> [!ai]+ AI 작성 · claude (2026-12-01)\n> 새로 쓴 문장.\n', written = mine.trimEnd() + callout, is = (now, state, before = mine, after = written, body = '새로 쓴 문장.', passage) => assert.equal(fate(before, after, now, body, passage), state, now);
+  is(written, 'kept'); is(mine, 'undone'); is(mine.trimEnd() + '\n\n', 'undone'); is('---\na: 1\n---\n' + mine, 'undone'); is('내 글 앞. 내 문장 뒤. 더 쓴 문장\n', 'lost'); is(mine + '문장 새 줄\n', 'lost'); is(mine + '\n새로 고친 문장.\n', 'kept'); is('전혀 다른 노트\n둘째\n', 'unsure');
+  is('하나 둘 셋', 'kept', '', '하나 둘', '하나 둘'); is('하나 덜', 'unsure', '', '하나 둘', '하나 둘'); is('관계없는 글', 'unsure', '', '하나 둘', '하나 둘');
+  // A passage that stands inside the new text says nothing.
+  is('앞 AI 문장 덤 뒤', 'kept', '앞 AI 문장 뒤', '앞 AI 문장 더 뒤', 'AI 문장 더', 'AI 문장'); is('앞 AI 문장 뒤\n새 줄', 'lost', '앞 AI 문장 뒤', '앞 AI 문장 더 뒤', 'AI 문장 더', 'AI 문장'); is('앞 AI 문장 뒤 입력', 'lost', '앞 AI 문장 뒤', '앞 새 글 뒤', '새 글', 'AI 문장'); is('다른 노트', 'unsure', '앞 AI 문장 뒤', '앞 새 글 뒤', '새 글', 'AI 문장');
 });

@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { history, indentMore, insertNewline, moveLineDown, moveLineUp, copyLineDown, redo, transposeChars, undo } from '@codemirror/commands';
 import { EditorState, Transaction } from '@codemirror/state';
-import { answerPaste, authorship, confirmMine, copied, correctOrigin, evidence, marks, origin, setMarks } from '../authorship/extension.js';
+import { answerPaste, authorship, confirmMine, copied, correctOrigin, evidence, marks, origin, setMarks, typedText } from '../authorship/extension.js';
 import { adopt, each, edits, fill, follow, fromRecord, kindOf, lengthOf, splice, toRecord, UNKNOWN } from '../authorship/core.js';
 import { merge3 } from '../shared/merge.js';
 
@@ -22,7 +22,7 @@ function session(seed) {
   const size = () => view.state.doc.length;
   const spot = () => { let at = pick(size() + 1); const near = view.state.sliceDoc(at - 1, at + 1); return /^[\ud800-\udbff][\udc00-\udfff]$/.test(near) ? at - 1 : at; };
   const range = () => { const from = spot(), to = Math.min(size(), from + pick(12)), end = /[\ud800-\udbff]/.test(view.state.sliceDoc(to - 1, to)) ? to - 1 : to; return end < from ? { from, to: from } : { from, to: end }; };
-  const insert = (from, to, value, more) => view.dispatch({ changes: { from, to, insert: value }, selection: { anchor: from + value.length }, ...more });
+  const insert = (from, to, value, more, key = /^input\.type(\.compose(\.start)?)?$/.test(more?.userEvent) ? value : '') => view.dispatch({ changes: { from, to, insert: value }, selection: { anchor: from + value.length }, ...more, annotations: [more?.annotations ?? [], key ? typedText.of(key) : []].flat() });
   let clip = null, pastes = 0;
   const letters = { me: 'm', ai: 'a', quote: 'q', unknown: 'u' };
   const external = next => { const before = view.state.doc.toString(), value = follow(view.state.field(marks), before, next); view.dispatch({ changes: edits(before, next), effects: setMarks.of(value), annotations: [origin.of({ kind: 'external' }), Transaction.addToHistory.of(false)] }); };
@@ -44,6 +44,9 @@ function session(seed) {
     undo() { for (let i = 0; i < 1 + pick(4); i++) undo(view); }, redo() { for (let i = 0; i < 1 + pick(4); i++) redo(view); },
     // Things a plugin or a command inserts must never count as typed.
     program() { const { from, to } = range(); insert(from, to, text('u', 1 + pick(3)), { userEvent: one(['input.complete', 'input.custom', 'input', 'set', 'input.replace', 'input.type.plugin', undefined]) }); },
+    // Named like typing, but without a key press, or with more than the key.
+    pretend() { const { from, to } = range(); insert(from, to, text('u', 1 + pick(6)), { userEvent: one(['input.type', 'input.type.compose', 'input.type.compose.start']) }, ''); },
+    expand() { const { from, to } = range(), key = fresh('m', 1), more = fresh('u', 1 + pick(5)); insert(from, to, random() < .5 ? key + more : more + key, { userEvent: 'input.type' }, key); },
     burst() { const { from } = range(); insert(from, from, fresh('u', 21 + pick(90)), { userEvent: 'input.type' }); },
     template() { const { from, to } = range(), a = text('a', 1), b = text('u', 1); insert(from, to, a + b, { annotations: origin.of({ kind: 'template', runs: [[a.length, 'a:t'], [b.length, 'u']], origins: { t: { kind: 'ai' } } }) }); },
     outside() { const { from, to } = range(), before = view.state.doc.toString(); external(before.slice(0, from) + text('u', 1 + pick(2)) + before.slice(to)); },
