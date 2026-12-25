@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { each, fill, follow, kindOf } from '../authorship/core.js';
+import { each, fill, follow, kindOf, toRecord } from '../authorship/core.js';
+import { textHash } from '../desktop/folder-vault.mjs';
 import { Notes } from '../obsidian-plugin/src/notes.js';
 import { openStore, sleep, tempFolder, until } from './helpers.mjs';
 
@@ -137,4 +138,23 @@ test('Obsidian이 저장을 시작하면서 밖의 글만 보여 줘도 직접 �
   assert.ok(await until(() => mine.text === '첫 줄가6나7\n\n끝\n밖\n밖2\n', 2000), mine.text); assert.match(seen(mine), /^u:첫 줄가6\|m:나7\|/); await save(root, mine, notes); await save(root, mine, notes);
   // Text that was saved and then deleted by another program does not come back.
   assert.ok(!mine.dirty); put(root, '가.md', '첫 줄\n\n끝\n밖\n'); await notes.modified('가.md'); notes.changed(mine, '첫 줄\n\n끝\n밖\n'); await sleep(100); assert.equal(mine.text, '첫 줄\n\n끝\n밖\n');
+});
+test('떠난 노트는 밖에서 저장한 그대로 받아들인다: 충돌 노트도, 옛 기록도 만들지 않는다', async t => {
+  const root = tempFolder(t), here = new Set(), base = '# 제목\n\n첫 줄\n', ai = { x: { kind: 'ai', how: 'command', tool: 'claude' } }, stored = name => JSON.parse(get(root, `.folio/authorship/${name}.json`));
+  const rewrite = async (rel, change) => { const next = change(get(root, rel)); if (next === null) return false; fs.writeFileSync(path.join(root, rel), next); await notes.modified(rel); return true; };
+  const { notes, told } = await plugin(t, root, { shows: note => here.has(note.path), replace: (note, text) => { if (!here.has(note.path)) return false; notes.edited(note, text, follow(note.marks, note.text, text)); return true; }, rewrite }); notes.missed = 60;
+  /** Another program writes the text and its record, as Folio and `folio` do. */
+  const outside = async (name, text, record = null) => { fs.writeFileSync(path.join(root, name + '.md'), text); if (record) put(root, `.folio/authorship/${name}.json`, JSON.stringify({ ...toRecord(record, text), hash: textHash(text) })); await notes.modified(name + '.md'); notes.checkRecords(); await sleep(200); };
+  const visit = (name, text = base) => { put(root, name + '.md', text); here.add(name + '.md'); return open(notes, name + '.md'); }, leave = name => here.delete(name + '.md');
+  for (const [name, typed] of [['본', false], ['쓴', true]]) {
+    const mine = visit(name); if (typed) { type(mine, notes, '내 글\n'); await save(root, mine, notes); } leave(name); const kinds = typed ? 'u:' + base + '|m:내 글\n' : 'u:' + base;
+    for (let i = 0; i < 3; i++) { const now = get(root, name + '.md'); await outside(name, now + `밖 ${i}\n`); assert.equal(mine.text, now + `밖 ${i}\n`); }
+    const now = mine.text, added = '에이전트 글\n'; await outside(name, now + added, { runs: [...mine.marks.runs, [added.length, 'a:x']], origins: ai }); assert.ok(seen(mine).startsWith(kinds)); assert.ok(seen(mine).endsWith('|a:' + added), seen(mine));
+    await sleep(100); assert.equal(stored(name).text, get(root, name + '.md')); assert.ok(stored(name).runs.some(run => run[1] === 'ai')); // The record of the command is still there.
+    await outside(name, now); assert.equal(mine.text, now); assert.equal(open(notes, name + '.md').text, now); // Also back to a version from a moment ago.
+  }
+  // Left before the text was saved: both texts are in the file, and there is no second note.
+  let mine = visit('급히'); type(mine, notes, '방금 쓴 글\n'); leave('급히'); put(root, '급히.md', '# 제목 밖\n\n첫 줄\n'); await sleep(80); await save(root, mine, notes); assert.ok(await until(() => get(root, '급히.md') === '# 제목 밖\n\n첫 줄\n방금 쓴 글\n', 2000), get(root, '급히.md')); assert.match(seen(mine), /m:방금 쓴 글\n$/);
+  // In an editor when it was changed, left a moment later.
+  mine = visit('떠남'); put(root, '떠남.md', base + '밖\n'); const seeing = notes.modified('떠남.md'); leave('떠남'); await seeing; assert.ok(await until(() => mine.text === base + '밖\n', 2000)); assert.deepEqual(told.copies, []); assert.deepEqual(told.replaced, []);
 });

@@ -4,8 +4,8 @@ import { describe, editedSentences, kindOf, MINE, UNKNOWN } from '../../authorsh
 import { MARKUP, NAMES, reader } from '../../reading-marks.js';
 
 const BLOCKS = 'p, li, h1, h2, h3, h4, h5, h6, td, th, pre, .callout-title-inner, dt, dd';
-/** What the reading view does not show: link targets, addresses, comments. */
-const hidden = text => MARKUP.test(text.replace(/\[\[[^\]|\n]*\|/g, '').replace(/\]\([^)\n]*\)/g, '').replace(/%%[^%]*%%/g, '').replace(/\^[\w-]+\s*$/gm, ''));
+/** What the reading view does not show: link targets, addresses, comments, the language of a code block. */
+const hidden = text => MARKUP.test(text.replace(/\[\[[^\]|\n]*\|/g, '').replace(/\]\([^)\n]*\)/g, '').replace(/%%[^%]*%%/g, '').replace(/\^[\w-]+\s*$/gm, '').replace(/^[\s>]*(?:`{3,}|~{3,})[^\n]*$/gm, ''));
 
 /** `note` is `{ text, marks }`; lines `from`…`to` of the text are drawn in `el`. */
 export function showOrigins(el, { text, marks }, lineFrom, lineTo) {

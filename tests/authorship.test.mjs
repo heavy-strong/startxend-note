@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { copyLineDown, copyLineUp, history, moveLineDown, redo, undo } from '@codemirror/commands';
 import { EditorSelection, EditorState, Transaction } from '@codemirror/state';
-import { adopt, declared, describe, each, editedSentences, fill, follow, fromRecord, kindOf, onlyKind, originOf, percentages, propertyChange, propertyFor, shares, toRecord } from '../authorship/core.js';
-import { answerPaste, authorship, confirmMine, copied, correctOrigin, evidence, marks, origin, setMarks, typedText } from '../authorship/extension.js';
+import { adopt, declared, describe, each, editedSentences, fill, follow, fromRecord, kindOf, onlyKind, originOf, overlay, percentages, propertyChange, propertyFor, shares, toRecord } from '../authorship/core.js';
+import { answerPaste, authorship, confirmMine, copied, correctOrigin, evidence, marks, origin, setMarks, stretches, typedText } from '../authorship/extension.js';
 
 /** `[내]…[AI]…` as `m:내|a:…` for easy reading. */
 export const shown = (text, { runs }) => { const parts = []; each(runs, 0, text.length, (from, to, mark) => { const kind = kindOf(mark), last = parts.at(-1); if (last?.[0] === kind) last[1] += text.slice(from, to); else parts.push([kind, text.slice(from, to)]); }); return parts.map(part => part.join(':')).join('|'); };
@@ -148,8 +148,8 @@ test('같은 글이 두 번 있어 어느 쪽이 원래 글인지 모르면 내 
 });
 
 test('두 앱의 기록은 어느 순서로 합쳐도 같은 종류가 된다', () => {
-  const origins = { x: { kind: 'ai' }, y: { kind: 'quote' }, d: { kind: 'me', how: 'declared' }, c: { kind: 'unknown', how: 'corrected' }, e: { kind: 'me', how: 'corrected' } };
-  const states = ['u', 'm', 'm:d', 'a:x', 'u:c', 'm:e'], text = '글자', of = mark => ({ runs: [[2, mark]], origins: mark[2] ? { [mark[2]]: origins[mark[2]] } : {} }), merge = (a, b) => adopt(of(a), text, of(b), text).runs[0][1];
+  const origins = { x: { kind: 'ai' }, y: { kind: 'quote' }, d: { kind: 'me', how: 'declared' }, c: { kind: 'unknown', how: 'corrected' }, e: { kind: 'me', how: 'corrected' }, k: { kind: 'ai', how: 'callout' } };
+  const states = ['u', 'm', 'm:d', 'a:x', 'a:k', 'u:c', 'm:e'], text = '글자', of = mark => ({ runs: [[2, mark]], origins: mark[2] ? { [mark[2]]: origins[mark[2]] } : {} }), merge = (a, b) => adopt(of(a), text, of(b), text).runs[0][1];
   for (const a of states) for (const b of states) { assert.equal(merge(a, b), merge(b, a), `${a} ${b}`); for (const c of states) assert.equal(adopt(adopt(of(a), text, of(b), text), text, of(c), text).runs[0][1], adopt(of(a), text, adopt(of(b), text, of(c), text), text).runs[0][1], `${a} ${b} ${c}`); }
   assert.equal(merge('m', 'u'), 'm'); assert.equal(merge('m:d', 'a:x'), 'a:x'); assert.equal(merge('a:x', 'u:c'), 'u:c'); assert.equal(merge('u:c', 'm'), 'u:c');
 });
@@ -175,4 +175,19 @@ test('다른 편집기에서는 알려 준 변경만 따로 읽는다', () => {
   // Another plugin that rewrites the whole note.
   state = start('내가 쓴 줄\nAI가 쓴 줄\n끝', [[7, 'm'], [8, 'a'], [1, 'm']]).update({ changes: { from: 0, to: 16, insert: '# 제목\n내가 쓴 줄\n\nAI가 쓴 줄\n끝!' } }).state; assert.doesNotMatch(kinds(state), /m:[^|]*(제목|AI|!)/); assert.match(kinds(state), /m:내가 쓴 줄/); assert.match(kinds(state), /a:AI가 쓴 줄/);
   state = start('[[나', [[3, 'm']]).update({ changes: { from: 0, to: 3, insert: '[[나의 노트]]' }, userEvent: 'input.autocomplete' }).state; assert.equal(kinds(state), 'm:[[나의 노트]]');
+});
+
+test('콜아웃이나 속성만 보고 AI라고 한 글은, 입력하면서 남긴 기록을 이기지 못한다', () => {
+  const text = '> [!ai] 정리 · claude\n> AI가 쓴 문장 INSIDE\n', at = text.indexOf('INSIDE'), typed = { runs: [[at, 'a:x'], [6, 'm'], [1, 'a:x']], origins: { x: { kind: 'ai', how: 'command', tool: 'claude' } } }, want = 'a:> [!ai] 정리 · claude\n> AI가 쓴 문장 |m:INSIDE|a:\n';
+  // Folio reads the file before the record of the letters arrives.
+  const before = text.replace(' INSIDE', ''), guess = overlay(follow({ runs: fill(before.length, 'a:x'), origins: typed.origins }, before, text), declared(text, { property: false })); assert.doesNotMatch(shown(text, guess), /m:/);
+  assert.equal(shown(text, adopt(guess, text, typed, text)), want); assert.equal(shown(text, adopt(typed, text, guess, text)), want); assert.equal(shown(text, adopt(declared(text), text, typed, text)), want);
+  for (const how of ['property', 'inline', 'callout']) assert.equal(adopt({ runs: [[2, 'a:c']], origins: { c: { kind: 'ai', how } } }, '글자', { runs: [[2, 'm']], origins: {} }, '글자').runs[0][1], 'm');
+  // Recorded AI text stays, and a conclusion still says more than nothing.
+  assert.equal(adopt({ runs: [[2, 'a:c']], origins: { c: { kind: 'ai', how: 'command' } } }, '글자', { runs: [[2, 'm']], origins: {} }, '글자').runs[0][1], 'a:c'); assert.equal(adopt({ runs: [[2, 'u']], origins: {} }, '글자', { runs: [[2, 'a:c']], origins: { c: { kind: 'ai', how: 'callout' } } }, '글자').runs[0][1], 'a:c');
+});
+test('한 문장에 고친 AI 글이 여럿이어도 표시는 하나다: 겹친 표시는 한글 조합을 끊는다', () => {
+  const text = '회z의는 화요일, 예산과 인z원을 정했다. 둘째.', origins = { x: { kind: 'ai', text: '회의는 화요일, 예산을 정했다.' }, y: { kind: 'ai', text: '예산과 인원을' } }, runs = [[1, 'a:x'], [1, 'm'], [8, 'a:x'], [5, 'a:y'], [1, 'm'], [2, 'a:y'], [text.length - 18, 'a:x']], found = editedSentences(text, 0, { runs, origins });
+  assert.ok(found.length > 1); const [one, ...more] = stretches(found.filter(item => item.from === 0)); assert.deepEqual(more, []); assert.equal(one.from, 0);
+  assert.deepEqual(stretches([{ from: 5, to: 9 }, { from: 0, to: 3 }, { from: 2, to: 5 }, { from: 11, to: 12 }]), [{ from: 0, to: 9 }, { from: 11, to: 12 }]); assert.deepEqual(stretches([]), []);
 });

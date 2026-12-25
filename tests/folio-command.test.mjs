@@ -257,5 +257,12 @@ test('무슨 일이 있었는지: 덮어썼을 때만 다시 넣는다', () => {
   is(written, 'kept'); is(mine, 'undone'); is(mine.trimEnd() + '\n\n', 'undone'); is('---\na: 1\n---\n' + mine, 'undone'); is('내 글 앞. 내 문장 뒤. 더 쓴 문장\n', 'lost'); is(mine + '문장 새 줄\n', 'lost'); is(mine + '\n새로 고친 문장.\n', 'kept'); is('전혀 다른 노트\n둘째\n', 'unsure');
   is('하나 둘 셋', 'kept', '', '하나 둘', '하나 둘'); is('하나 덜', 'unsure', '', '하나 둘', '하나 둘'); is('관계없는 글', 'unsure', '', '하나 둘', '하나 둘');
   // A passage that stands inside the new text says nothing.
-  is('앞 AI 문장 덤 뒤', 'kept', '앞 AI 문장 뒤', '앞 AI 문장 더 뒤', 'AI 문장 더', 'AI 문장'); is('앞 AI 문장 뒤\n새 줄', 'lost', '앞 AI 문장 뒤', '앞 AI 문장 더 뒤', 'AI 문장 더', 'AI 문장'); is('앞 AI 문장 뒤 입력', 'lost', '앞 AI 문장 뒤', '앞 새 글 뒤', '새 글', 'AI 문장'); is('다른 노트', 'unsure', '앞 AI 문장 뒤', '앞 새 글 뒤', '새 글', 'AI 문장');
+  is('앞 AI 문장 덤 뒤', 'unsure', '앞 AI 문장 뒤', '앞 AI 문장 더 뒤', 'AI 문장 더', 'AI 문장'); is('앞 AI 문장 뒤\n새 줄', 'lost', '앞 AI 문장 뒤', '앞 AI 문장 더 뒤', 'AI 문장 더', 'AI 문장'); is('앞 AI 문장 뒤 입력', 'lost', '앞 AI 문장 뒤', '앞 새 글 뒤', '새 글', 'AI 문장'); is('다른 노트', 'unsure', '앞 AI 문장 뒤', '앞 새 글 뒤', '새 글', 'AI 문장');
+  // The person has edited the old text, so the new one is not there. An edit of the new text is one.
+  is('회의에서 예산을 꼭 정한다', 'unsure', '회의에서 예산을 정한다', '회의에서 인원과 장소를 정한다', '회의에서 인원과 장소를 정한다', '회의에서 예산을 정한다'); is('회의에서 인원과 장소를 꼭 정한다', 'kept', '회의에서 예산을 정한다', '회의에서 인원과 장소를 정한다', '회의에서 인원과 장소를 정한다', '회의에서 예산을 정한다');
+});
+test('바꾼 글보다 사람의 수정이 이겨서 새 글이 노트에 없으면 성공이라고 하지 않는다', async t => {
+  const root = folder(t), passage = path.join(root, '.folio/p.txt'), text = '내 글 앞.\n\n회의에서 예산을 정한다.\n'; fs.writeFileSync(passage, '회의에서 예산을 정한다.'); record(root, '가', text, [[8, 'me'], [text.length - 9, 'ai', 'x1'], [1, 'me']], { x1: { kind: 'ai', tool: 'codex' } });
+  const run = write(root, ['replace', '가', '--passage', passage], '회의에서 인원과 장소를 정한다.'); assert.ok(await until(() => get(root, '가.md').includes('장소를')));
+  fs.writeFileSync(path.join(root, '가.md'), text.replace('예산을', '예산을 꼭')); const result = await run; assert.equal(result.code, 8, result.out); assert.match(result.json.message, /남지 않았습니다/); assert.equal(get(root, '가.md'), text.replace('예산을', '예산을 꼭'));
 });

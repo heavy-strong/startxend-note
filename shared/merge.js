@@ -37,6 +37,20 @@ function both(ours, theirs) {
   }
   flush(); return before ? '\n' + result.join('\n') : result.join('\n') + '\n';
 }
+// What only means something as a whole: a word, a link, and a number, date or time also when it has spaces in it.
+const UNIT = /!?\[\[[^\]\n]*\]\]|!?\[[^\]\n]*\]\([^)\n]*\)|\d+(?:[ \t]?[.,:/~년월일시분초-][ \t]*\d+)+|[^\s|]+/g;
+function units(text) {
+  const found = [];
+  for (const { index, 0: part } of text.matchAll(UNIT)) { const last = found.at(-1); if (last?.to === index) last.to += part.length; else found.push({ from: index, to: index + part.length }); }
+  return found;
+}
+/** Do both changes make something else of the same word? Then their sum is a word that nobody wrote. */
+function sameUnit(list, x, y) {
+  const alters = ({ from, to, insert }, unit) => from === to
+    ? insert !== '' && ((from > unit.from && from < unit.to) || (from === unit.to && /^\S/.test(insert)) || (from === unit.from && /\S$/.test(insert)))
+    : (from < unit.to && to > unit.from) || (from === unit.to && /^\S/.test(insert)) || (to === unit.from && /\S$/.test(insert));
+  return list.some(unit => alters(x, unit) && alters(y, unit));
+}
 /** Lines that both sides changed: put both changes in if they are at different places, or null. */
 function mergeInside(base, ours, theirs) {
   const text = list => list.map(line => line + '\n').join(''), old = text(base), a = changesBetween(old, text(ours)), b = changesBetween(old, text(theirs)), result = []; let at = 0, i = 0, j = 0;
@@ -50,6 +64,8 @@ function mergeInside(base, ours, theirs) {
     if (cuts(x) && cuts(y)) return x.to === y.from || y.to === x.from;
     const [piece, cut] = cuts(x) ? [y, x] : [x, y]; return piece.from === cut.to ? !after(cut, piece) : piece.from === cut.from && !before(piece, cut);
   };
+  const words = units(old), same = (x, y) => x.from === y.from && x.to === y.to && x.insert === y.insert;
+  if (a.some(x => b.some(y => !same(x, y) && sameUnit(words, x, y)))) return null;
   while (i < a.length || j < b.length) {
     const x = a[i], y = b[j]; if (loose(x, y)) return null;
     if (!y || (x && x.to <= y.from && x.from < y.from)) { put(x); i++; continue; }
@@ -72,6 +88,32 @@ function mergeLines(base, ours, theirs) {
   return { text: [...mine.slice(0, head), ...merged, ...mine.slice(mine.length - tail)].join('\n'), conflict };
 }
 
+/** Properties as a list of `{ key, text }`, each with the lines below it, or null if they are written in another way. */
+function entries(front) {
+  const list = [], body = front.replace(/^---[ \t]*\n/, '').replace(/---[ \t]*\n?$/, '');
+  for (const line of body.split('\n').slice(0, -1)) {
+    const key = line.match(/^([^\s:#\-{[][^:]*):(?:\s|$)/)?.[1].trim().toLowerCase();
+    if (key !== undefined) { if (list.some(item => item.key === key)) return null; list.push({ key, text: line + '\n' }); } else if (!list.length) return null; else list.at(-1).text += line + '\n';
+  }
+  return list;
+}
+/** By name, whatever the order: a line at the same place may belong to another property on the other side. */
+function mergeFronts(base, ours, theirs) {
+  const [o, a, b] = [base, ours, theirs].map(entries); if (!o || !a || !b) return mergeLines(base, ours, theirs);
+  const of = (list, key) => list.find(item => item.key === key)?.text ?? '', result = []; let conflict = false;
+  const merged = key => {
+    const [was, mine, other] = [o, a, b].map(list => of(list, key)); if (mine === other || other === was) return mine; if (mine === was) return other;
+    const both = was && mine && other ? mergeLines(was, mine, other) : { text: mine, conflict: true }; if (both.conflict) conflict = true; return both.conflict ? mine || other : both.text;
+  };
+  for (const { key } of a) result.push({ key, text: merged(key) });
+  // What only the other side has stands beside the same property as there.
+  const place = key => result.findIndex(item => item.key === key);
+  b.forEach(({ key }, i) => {
+    if (of(a, key)) return; const text = merged(key); if (!text) return;
+    const before = place(b[i - 1]?.key), next = b.slice(i + 1).map(item => place(item.key)).find(at => at >= 0); result.splice(before >= 0 ? before + 1 : next ?? result.length, 0, { key, text });
+  });
+  return { text: '---\n' + result.map(item => item.text).join('') + ours.match(/---[ \t]*\n?$/)[0], conflict };
+}
 /** Properties that Obsidian can still read: one block, and no name twice that was there once. */
 function readable(front, ...sources) {
   const names = text => frontmatter(text).props.map(([key]) => key.toLowerCase()), twice = text => names(text).filter((name, i, all) => all.indexOf(name) !== i).length;
@@ -86,7 +128,7 @@ export function merge3(base, ours, theirs) {
   const parts = [base, ours, theirs].map(text => { const { length } = frontmatter(text); return [text.slice(0, length), text.slice(length)]; }), fronts = parts.map(part => part[0]);
   if (!fronts.some(Boolean)) return mergeLines(base, ours, theirs);
   // Properties stand right above the first line, but they are no part of the text.
-  let front = fronts[0] || !fronts[1] || !fronts[2] || fronts[1] === fronts[2] ? mergeLines(...fronts) : mergeLines('---\n---\n', fronts[1], fronts[2]); const body = mergeLines(...parts.map(part => part[1]));
+  let front = fronts[0] || !fronts[1] || !fronts[2] || fronts[1] === fronts[2] ? fronts.every(Boolean) ? mergeFronts(...fronts) : mergeLines(...fronts) : mergeFronts('---\n---\n', fronts[1], fronts[2]); const body = mergeLines(...parts.map(part => part[1]));
   if (!readable(front.text, ...fronts)) front = { text: fronts[1], conflict: true };
   if (front.text && body.text && !front.text.endsWith('\n')) front.text += '\n';
   if (!front.conflict && !body.conflict) return { text: front.text + body.text, conflict: false };

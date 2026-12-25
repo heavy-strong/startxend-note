@@ -52,3 +52,20 @@ test('properties are merged apart from the text', () => {
   // No line break after the properties, and text put in below them.
   both('---\na: 1\n---', '---\na: 1\nb: 2\n---', '---\na: 1\n---\n글', '---\na: 1\nb: 2\n---\n글'); both('---\na: 1\n---\n', '---\na: 1\n---', '---\na: 1\n---\n글', '---\na: 1\n---\n글');
 });
+test('two changes of one word, number, date, time or link are a conflict: their sum is something nobody wrote', () => {
+  const clash = (base, ours, theirs) => { for (const [a, b] of [[ours, theirs], [theirs, ours]]) assert.deepEqual(merge3(base, a, b), { text: a, conflict: true }, JSON.stringify([base, a, b])); };
+  clash('날짜: 2026-12-25 회의', '날짜: 2026-12-26 회의', '날짜: 2026-11-25 회의'); clash('날짜: 2026. 12. 25. 회의', '날짜: 2026. 12. 26. 회의', '날짜: 2026. 11. 25. 회의'); clash('12월 25일 회의', '12월 26일 회의', '11월 25일 회의'); clash('시간 10:30', '시간 10:45', '시간 11:30');
+  clash('금액 12000원', '금액 13000원', '금액 12500원'); clash('금액 1,200,000원', '금액 1,300,000원', '금액 1,200,500원'); clash('the cat sat', 'the cut sat', 'the bat sat'); clash('the cat sat', 'the cats sat', 'the bat sat'); clash('cat sat', 'cats sat', 'cat-sat');
+  clash('앞 [[긴 노트 이름]] 뒤', '앞 [[긴 새 노트 이름]] 뒤', '앞 [[긴 노트 제목]] 뒤'); clash('[긴 글](https://a.kr/x) 뒤', '[긴 새 글](https://a.kr/x) 뒤', '[긴 글](https://a.kr/y) 뒤');
+  const both = (base, ours, theirs, text) => { for (const [a, b] of [[ours, theirs], [theirs, ours]]) assert.deepEqual(merge3(base, a, b), { text, conflict: false }); };
+  both('2026-12-25 회의', '2026-12-26 회의', '2026-12-25 회의함', '2026-12-26 회의함'); both('| 1 | 2 |', '| 100 | 2 |', '| 1 | 200 |', '| 100 | 200 |'); both('|1|2|', '|10|2|', '|1|20|', '|10|20|');
+  both('첫 줄\n끝', '첫 줄\n끝말', '첫 줄\n끝\n\n글', '첫 줄\n끝말\n\n글');
+});
+test('properties are merged by name, in any order', () => {
+  const both = (base, ours, theirs, one, two = one) => { assert.deepEqual(merge3(base, ours, theirs), { text: one, conflict: false }); assert.deepEqual(merge3(base, theirs, ours), { text: two, conflict: false }); }, front = text => `---\n${text}---\n글\n`, tags = 'tags:\n  - 하나\n';
+  both(front(tags), front(tags + '  - 둘\n'), front(tags + 'ai_updated: 2026-12-25\n'), front(tags + '  - 둘\nai_updated: 2026-12-25\n'));
+  both(front('a: 1\n' + tags + 'z: 1\n'), front('a: 2\n' + tags + '  - 둘\n'), front('n: 1\na: 1\n' + tags + 'm:\n  k: v\nz: 1\n'), front('n: 1\na: 2\n' + tags + '  - 둘\nm:\n  k: v\n'));
+  assert.equal(merge3(front(tags), front(tags + '  - 둘\n'), front(tags + '  - 셋\n')).text, front(tags + '  - 둘\n  - 셋\n'));
+  for (const [ours, theirs] of [['a: 2\n', 'a: 3\n'], ['b: 1\n', 'a: 2\nb: 1\n']]) assert.equal(merge3(front('a: 1\nb: 1\n'), front(ours), front(theirs)).conflict, true);
+  assert.deepEqual(merge3(front('{a: 1}\n'), front('{a: 2}\n'), front('{a: 1, b: 1}\n')).conflict, true); both(front('a: 1\n'), front('a: 1\n').replace('글', '글 더'), front(''), front('').replace('글', '글 더'));
+});

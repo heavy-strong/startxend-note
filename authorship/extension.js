@@ -282,9 +282,9 @@ function events({ onPaste }) {
       paste(event) { during(arrived(event.clipboardData?.getData('text/plain') ?? '')); },
       drop(event) { during(arrived(event.dataTransfer?.getData('text/plain') ?? '')); },
       // Writing tools and corrections replace text without a key being pressed for it.
-      keydown(event) { if (event.isTrusted && !event.isComposing && !event.metaKey && (!event.ctrlKey || event.altKey)) { const text = { Enter: '\n', Tab: '\t' }[event.key] ?? ([...event.key].length === 1 ? event.key : ''); if (text) hand(text, true); } },
+      keydown(event) { if (event.isTrusted && !event.isComposing && !event.metaKey && (!event.ctrlKey || event.altKey)) { const text = { Enter: '\n', Tab: '\t' }[event.key] ?? ([...event.key].length === 1 ? event.key : ''); if (text) { hand(text, true); now = null; } } }, // What a paste brought is in the text already.
       beforeinput(event) {
-        if (event.isTrusted) { const text = /^insert(Text|CompositionText|FromComposition)$/.test(event.inputType) ? event.data : /^insert(LineBreak|Paragraph)$/.test(event.inputType) ? '\n' : ''; if (text) hand(plain(text), false); }
+        if (event.isTrusted) { const text = /^insert(Text|CompositionText|FromComposition)$/.test(event.inputType) ? event.data : /^insert(LineBreak|Paragraph)$/.test(event.inputType) ? '\n' : ''; if (text) { hand(plain(text), false); now = null; } }
         if (/^insert(Replacement|FromYank|FromDrop|FromPaste)/.test(event.inputType)) during({ ...arrived('\0'), replaced: true }); else if (now?.replaced) now = null;
       },
     }),
@@ -329,9 +329,11 @@ const NAMES = { m: 'me', a: 'ai', q: 'quote', u: 'unknown' };
 export const shownMarks = Facet.define({ combine: values => values[0] ?? null });
 const shown = state => state.facet(shownMarks) ?? state.field(marks);
 const inline = new Map(), attribute = (kind, title, state = '') => { const key = kind + state + title; let mark = inline.get(key); if (!mark) { if (inline.size > 500) inline.clear(); inline.set(key, mark = Decoration.mark({ class: 'from-' + NAMES[kind] + (state === 'wrong' ? ' ai-wrong' : ''), attributes: { title } })); } return mark; };
+/** One range for ranges over or beside each other. More than one mark there breaks the text that an input method is composing. */
+export function stretches(ranges) { const list = []; for (const { from, to } of [...ranges].sort((a, b) => a.from - b.from)) { const last = list.at(-1); if (last && from <= last.to) last.to = Math.max(last.to, to); else list.push({ from, to }); } return list; }
 /** `skip(state, view)` gives the length of the properties, which show no marks. */
 function decorate(view, skip) {
-  const { state } = view, value = shown(state), { runs, origins } = value, start = skip(state, view), result = [];
+  const { state } = view, value = shown(state), { runs, origins } = value, start = skip(state, view), result = [], spans = [];
   for (const range of view.visibleRanges) {
     const from = Math.max(start, state.doc.lineAt(range.from).from), to = state.doc.lineAt(range.to).to;
     if (from >= to) continue;
@@ -339,7 +341,7 @@ function decorate(view, skip) {
     const parts = slice(runs, from, to), text = state.doc.sliceString(from, to), edited = editedSentences(text, 0, { runs: parts, origins });
     let before = from ? textOf(markAt(runs, from - 1), origins) : null, at = 0, part = 0, used = 0, e = 0;
     for (const line of text.split('\n')) {
-      const end = at + line.length, pieces = [];
+      const end = at + line.length, pieces = [], kept = [];
       while (part < parts.length) { const left = parts[part][0] - used, take = Math.min(left, end - at - pieces.reduce((n, p) => n + p[0], 0)); if (take > 0) pieces.push([take, parts[part][1]]); if (take === left) { part++; used = 0; } else { used += take; break; } }
       if (line.trim()) {
         const kinds = new Set(pieces.map(([, mark]) => kindOf(mark))), main = ['a', 'q', 'u', 'm'].find(kind => kinds.has(kind));
@@ -352,8 +354,10 @@ function decorate(view, skip) {
           result.push(Decoration.line({ class: `line-from-${NAMES[main]}${kinds.size > 1 ? ' line-mixed' : ''}`, attributes: label ? { 'data-from': label } : {} }).range(from + at));
         }
         let position = from + at;
-        for (const [length, mark] of pieces) { const kind = kindOf(mark); if (kind !== MINE || kinds.size > 1) result.push(attribute(kind, describe(mark, origins), origins[originOf(mark)]?.state).range(position, position + length)); position += length; }
-        for (const item of changed) result.push(Decoration.mark({ class: 'ai-edited' }).range(from + Math.max(at, item.from), from + Math.min(end, item.to)));
+        let open = null; // Two texts with the same label are one mark.
+        for (const [length, mark] of pieces) { const kind = kindOf(mark), value = kind !== MINE || kinds.size > 1 ? attribute(kind, describe(mark, origins), origins[originOf(mark)]?.state) : null; if (value && open?.value === value) open.to += length; else { open = value && { value, from: position, to: position + length }; if (open) kept.push(open); } position += length; }
+        for (const { value, from: a, to: b } of kept) result.push(value.range(a, b));
+        spans.push(...stretches(changed.map(item => ({ from: from + Math.max(at, item.from), to: from + Math.min(end, item.to) }))));
         before = textOf(told.at(-1) ?? pieces.at(-1)?.[1], origins);
       }
       // The line break itself
@@ -361,12 +365,12 @@ function decorate(view, skip) {
       at = end + 1;
     }
   }
-  return Decoration.set(result, true);
+  const EDITED = Decoration.mark({ class: 'ai-edited' }); return { kinds: Decoration.set(result, true), edited: Decoration.set(spans.map(({ from, to }) => EDITED.range(from, to))) };
 }
 const display = skip => ViewPlugin.define(view => ({
-  decorations: decorate(view, skip),
-  update(update) { if (update.docChanged || update.viewportChanged || shown(update.startState) !== shown(update.state)) this.decorations = decorate(update.view, skip); },
-}), { decorations: plugin => plugin.decorations });
+  shown: decorate(view, skip),
+  update(update) { if (update.docChanged || update.viewportChanged || shown(update.startState) !== shown(update.state)) this.shown = decorate(update.view, skip); },
+}), { provide: plugin => ['kinds', 'edited'].map(name => EditorView.decorations.of(view => view.plugin(plugin)?.shown[name] ?? Decoration.none)) }); // Apart, so that one is always inside the other.
 
 /**
  * Everything an editor needs. `onPaste(id, text, view)` runs when text of unknown origin arrives. `skip(state, view)`

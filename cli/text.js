@@ -1,4 +1,5 @@
 // Where the text of an agent goes in a note, and how the note says so itself. Pure functions.
+import { distance } from '../shared/merge.js';
 import { declared, each, fill, kindOf, KINDS, originOf, propertyChange, propertyFor, splice, UNKNOWN } from '../authorship/core.js';
 import { canAdd, frontmatter, info, norm, openAfter, unclosed } from '../notes.js';
 
@@ -141,7 +142,7 @@ export function fate(before, written, now, body, passage) {
   if (changed.length * news.length > 400) return 'unsure'; // Not a word or two: the whole note is another one.
   if (passage) {
     if (count(written, passage) < count(before, passage) ? count(now, passage) >= count(before, passage) : more(old, ours).every(line => (there.get(line) ?? 0) >= old.get(line))) return 'lost';
-    const other = more(there, ours); return more(ours, there).filter(line => !other.some(own => alike(own, line))).length * 2 > ours.size ? 'unsure' : 'kept'; // Edited, or another note.
+    const other = more(there, ours); return more(ours, there).filter(line => !other.some(own => alike(own, line))).length * 2 > ours.size || distance(now, written) >= distance(now, before) ? 'unsure' : 'kept'; // An edit of the new text; not of the old one, and not another note.
   }
   const added = news.filter(line => !changed.some(was => alike(was, line))), missing = changed.filter(was => !news.some(line => alike(was, line)));
   if (!fresh.length || fresh.some(line => (there.get(line) ?? 0) > (old.get(line) ?? 0)) || added.some(line => fresh.some(own => alike(own, line)))) return 'kept';
