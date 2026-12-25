@@ -16,8 +16,13 @@ export const origin = Annotation.define();
  */
 const classifiers = Facet.define();
 const told = tr => { for (const classify of tr.startState.facet(classifiers)) { const found = classify(tr); if (found) return found; } return null; };
-/** What the last DOM event said about the text in this transaction. */
+/**
+ * What the last DOM event said about the text in this transaction. `typed` is the text of a real key press or
+ * the text that the input method handed over: only as much of a transaction as this accounts for is 내 글.
+ */
 export const evidence = Annotation.define();
+/** The text of a key press, for tests and for code that has no DOM events. */
+export const typedText = Annotation.define();
 
 /** Replace all marks, for a note that was opened or changed by another program. */
 export const setMarks = StateEffect.define();
@@ -122,6 +127,33 @@ function swapped(text, old, runs) {
   return found.length ? found.reduce(cautious) : null;
 }
 
+const CLOSES = { '(': ')', '[': ']', '{': '}', '<': '>', '“': '”', '‘': '’', '「': '」', '『': '』', '《': '》', '〈': '〉', '【': '】' };
+/** Brackets and marks that the editor closes by itself. */
+const isClosing = (part, typed) => part === (CLOSES[typed.at(-1)] ?? (/["'`$%=*_~|]$/.test(typed) ? typed.at(-1) : null));
+/** Where `part` stands in `text` as a word of its own, if that is clear. */
+function alone(text, part) {
+  const word = /[\p{L}\p{N}\p{M}]/u, found = [];
+  for (let at = text.indexOf(part); at >= 0; at = text.indexOf(part, at + 1)) if (!(word.test(text[at - 1] ?? '') && word.test(part[0])) && !(word.test(text[at + part.length] ?? '') && word.test(part.at(-1)))) found.push(at);
+  return found.length === 1 ? found[0] : -1;
+}
+/** Runs for `part`, of which the person typed `typed`: those letters are 내 글, `rest` is what others added. */
+function accounted(part, typed, rest) {
+  if (!part) return [];
+  const others = text => fill(text.length, isStructure(text) || isClosing(text, typed) ? MINE : rest);
+  if (!typed) return fill(part.length, rest);
+  if (typed.includes(part)) return fill(part.length, MINE); // An input method hands over the whole word each time.
+  let head = 0, tail = 0;
+  for (let size = Math.min(part.length, typed.length); size && !head; size--) if (typed.endsWith(part.slice(0, size))) head = size;
+  for (let size = Math.min(part.length, typed.length); size && !tail; size--) { const end = part.slice(-size); if (typed.startsWith(end) || typed.endsWith(end)) tail = size; }
+  const at = head < typed.length && tail < typed.length ? alone(part, typed) : -1;
+  const [from, to] = at >= 0 ? [at, at + typed.length] : head >= tail ? [0, head] : [part.length - tail, part.length];
+  return from === to ? others(part) : [...others(part.slice(0, from)), ...fill(to - from, MINE), ...others(part.slice(to))];
+}
+/** Does this transaction put in exactly the letter of a key press? */
+const isKey = (tr, typed) => { let same = Boolean(typed); tr.changes.iterChanges((from, to, _a, _b, insert) => { const old = tr.startState.doc.sliceString(from, to), next = insert.toString(), { head, tail } = shared(old, next); if (next.slice(head, next.length - tail) !== typed) same = false; }, true); return same; };
+/** A key press counts where the cursor was, not for what a plugin changes elsewhere at the same time. */
+const atCursor = (tr, from, to) => tr.startState.selection.ranges.some(range => from <= range.to && to >= range.from);
+
 function insertedRuns(tr, runs, from, to, text, index, count) {
   const length = text.length, unknown = fill(length, UNKNOWN);
   if (!length) return [];
@@ -130,7 +162,15 @@ function insertedRuns(tr, runs, from, to, text, index, count) {
   const old = tr.startState.doc.sliceString(from, to), oldRuns = slice(runs, from, to);
   // Text that was already there keeps its kind, for example when an input method rewrites a whole word.
   const around = middle => { const { head, tail } = shared(old, text); return [...slice(oldRuns, 0, head), ...middle(text.slice(head, length - tail)), ...slice(oldRuns, old.length - tail, old.length)]; };
-  const compared = () => old ? follow({ runs: oldRuns, origins: {} }, old, text).runs : unknown;
+  // What was wrapped into something else is still there: `a` in `\frac{a}{}`, also when the key `/` stood behind it.
+  const wrapped = (part, was, wasRuns, others) => {
+    for (const size of [was.length, /[^\p{L}\p{N}\p{M}\s]$/u.test(was) ? was.length - 1 : 0]) {
+      const at = size && was.slice(0, size).trim() && part.length > size ? alone(part, was.slice(0, size)) : -1;
+      if (at >= 0) return [...others(part.slice(0, at)), ...slice(wasRuns, 0, size), ...others(part.slice(at + size))];
+    }
+    return null;
+  };
+  const compared = () => old ? wrapped(text, old, oldRuns, part => fill(part.length, UNKNOWN)) ?? follow({ runs: oldRuns, origins: {} }, old, text).runs : unknown;
   if (own) {
     if (own.kind === 'changed') return compared();
     if (own.runs) return lengthOf(own.runs) === length ? own.runs : unknown;
@@ -144,8 +184,15 @@ function insertedRuns(tr, runs, from, to, text, index, count) {
   }
   if (event?.startsWith('move.')) return (event === 'move.character' ? swapped(text, old, oldRuns) : null) ?? carried(text, removed(tr, runs)) ?? unknown;
   if (event === 'input.copyline') return besideLine(text, tr.startState.doc, runs, from) ?? unknown;
-  if (TYPED.has(event)) return around(part => fill(part.length, seen ? seen.mark ?? UNKNOWN : MINE)); // `events` has looked at how much came at once.
+  const typed = seen?.typed && (count === 1 || atCursor(tr, from, to)) ? seen.typed : '';
+  if (TYPED.has(event)) {
+    const { head, tail } = shared(old, text), rest = seen?.mark ?? UNKNOWN;
+    const others = part => accounted(part, typed, rest);
+    return around(part => wrapped(part, old.slice(head, old.length - tail), slice(oldRuns, head, old.length - tail), others) ?? others(part));
+  }
   if (STRUCTURE.has(event)) return around(part => fill(part.length, isStructure(part) ? MINE : UNKNOWN));
+  // A plugin can take a key and put exactly that letter in by itself.
+  if (event === undefined && isKey(tr, typed)) return around(part => fill(part.length, MINE));
   return compared(); // Another plugin or a command, which may replace much more than it changes.
 }
 const removed = (tr, runs) => { const parts = []; tr.changes.iterChangedRanges((from, to) => { if (to > from) parts.push({ text: tr.startState.doc.sliceString(from, to), runs: slice(runs, from, to) }); }); return parts; };
@@ -194,20 +241,34 @@ export function copied(state) {
 }
 /** How many characters a typed transaction adds, without what was there before. */
 const typedLength = tr => { let most = 0; tr.changes.iterChanges((from, to, _a, _b, text) => { const old = tr.startState.doc.sliceString(from, to), next = text.toString(), { head, tail } = shared(old, next), part = next.slice(head, next.length - tail); most = Math.max(most, isStructure(part) ? 0 : characters(part)); }, true); return most; };
+/** The same for a quick run. What a plugin makes of one key press does not count, and gets no question. */
+const runLength = (tr, typed) => typed && characters(typed) < 2 ? 0 : typedLength(tr);
 const isRun = (last, tr) => tr.annotation(Transaction.time) - last.time < RUN_GAP;
 /** The latest quick run of input events that brought several characters each: where they are, and how many. */
 const quickRun = StateField.define({
   create: () => ({ time: -Infinity, total: 0, pieces: [], id: null }),
   update(last, tr) {
     if (!tr.docChanged) return last;
-    const pieces = last.pieces.length ? mapPieces(last.pieces, tr.changes) : last.pieces, length = tr.annotation(Transaction.userEvent) === 'input.type' ? typedLength(tr) : 0;
+    const pieces = last.pieces.length ? mapPieces(last.pieces, tr.changes) : last.pieces, length = tr.annotation(Transaction.userEvent) === 'input.type' ? runLength(tr, tr.annotation(evidence)?.typed) : 0;
     if (length < 2) return pieces === last.pieces ? last : { ...last, pieces };
     const more = []; tr.changes.iterChangedRanges((_a, _b, from, to) => { if (to > from) more.push({ from, to }); });
     const next = isRun(last, tr) ? { total: last.total + length, pieces: [...pieces, ...more].sort((a, b) => a.from - b.from) } : { total: length, pieces: more };
     return { ...next, time: tr.annotation(Transaction.time), id: tr.annotation(evidence)?.id ?? null };
   },
 });
+/** Stays the same object while one editor shows one note. */
+const editing = StateField.define({ create: () => ({}), update: value => value });
+const HANDED = 250;
 function events({ onPaste }) {
+  // Text that a key press or the input method just handed over: `texts` is certain, `key` only until the end of
+  // this event, for plugins that take the key and insert something themselves. Each editor can use it once.
+  let handed = null;
+  const hand = (text, isKey) => {
+    const time = performance.now(), last = handed && !handed.users.size && time - handed.time < HANDED ? handed : null;
+    const next = handed = isKey ? { time, key: text, texts: last?.texts ?? [], users: new Set() } : { time, key: '', texts: [...last?.texts ?? [], text], users: new Set() };
+    if (isKey) setTimeout(() => { next.key = ''; }, 0);
+  };
+  const typedFor = state => handed && performance.now() - handed.time < HANDED && !handed.users.has(state.field(editing)) ? handed.texts.join('') + handed.key : '';
   let now = null; // Evidence for the transaction this DOM event is about to cause.
   const during = value => { now = value; queueMicrotask(() => setTimeout(() => { if (now === value) now = null; }, 0)); };
   const arrived = text => {
@@ -221,21 +282,27 @@ function events({ onPaste }) {
       paste(event) { during(arrived(event.clipboardData?.getData('text/plain') ?? '')); },
       drop(event) { during(arrived(event.dataTransfer?.getData('text/plain') ?? '')); },
       // Writing tools and corrections replace text without a key being pressed for it.
-      beforeinput(event) { if (/^insert(Replacement|FromYank|FromDrop|FromPaste)/.test(event.inputType)) during({ ...arrived('\0'), replaced: true }); else if (now?.replaced) now = null; },
+      keydown(event) { if (event.isTrusted && !event.isComposing && !event.metaKey && (!event.ctrlKey || event.altKey)) { const text = { Enter: '\n', Tab: '\t' }[event.key] ?? ([...event.key].length === 1 ? event.key : ''); if (text) hand(text, true); } },
+      beforeinput(event) {
+        if (event.isTrusted) { const text = /^insert(Text|CompositionText|FromComposition)$/.test(event.inputType) ? event.data : /^insert(LineBreak|Paragraph)$/.test(event.inputType) ? '\n' : ''; if (text) hand(plain(text), false); }
+        if (/^insert(Replacement|FromYank|FromDrop|FromPaste)/.test(event.inputType)) during({ ...arrived('\0'), replaced: true }); else if (now?.replaced) now = null;
+      },
     }),
     EditorState.transactionExtender.of(tr => {
       if (!tr.docChanged || tr.annotation(evidence) || tr.annotation(origin) || told(tr)) return null;
       const event = tr.annotation(Transaction.userEvent), length = TYPED.has(event) ? typedLength(tr) : 0;
       // A corrected word is not worth a question, but it is not known who wrote it either.
       if (now) return { annotations: evidence.of(now.replaced && length <= BURST ? { mark: UNKNOWN } : now) };
-      if (event !== 'input.type') return length > COMPOSED ? { annotations: evidence.of(arrived('\0')) } : null;
-      const last = tr.startState.field(quickRun), run = length > 1 && isRun(last, tr);
-      if (length <= BURST && !(run && last.total + length > BURST)) return null;
-      const seen = arrived('\0');
-      if (run && last.id) { seen.mark = 'u:' + last.id; seen.id = last.id; seen.origins = {}; } // Still the same text arriving: ask once.
-      return { annotations: evidence.of(seen), effects: run && last.pieces.length ? paintMarks.of(mapPieces(last.pieces, tr.changes).map(({ from, to }) => ({ from, to, mark: seen.mark, expect: MINE }))) : [] };
+      const typed = TYPED.has(event) || event === undefined ? tr.annotation(typedText) ?? typedFor(tr.startState) : '', known = typed ? { annotations: evidence.of({ typed, handed }) } : null;
+      if (event === undefined) return isKey(tr, typed) ? known : null;
+      const most = event === 'input.type' ? BURST : COMPOSED, asked = more => ({ ...arrived('\0'), ...(typed && characters(typed) <= most ? { typed, handed } : {}), ...more });
+      if (event !== 'input.type') return length > COMPOSED ? { annotations: evidence.of(asked()) } : known;
+      const last = tr.startState.field(quickRun), part = runLength(tr, typed), run = part > 1 && isRun(last, tr);
+      if (length <= BURST && !(run && last.total + part > BURST)) return known;
+      const seen = asked(run ? { typed: '', ...(last.id ? { mark: 'u:' + last.id, id: last.id, origins: {} } : {}) } : {}); // Still the same text arriving: ask once.
+      return { annotations: evidence.of(seen), effects: run && last.pieces.length ? paintMarks.of(mapPieces(last.pieces, tr.changes).flatMap(({ from, to }) => [MINE, UNKNOWN].map(expect => ({ from, to, mark: seen.mark, expect })))) : [] };
     }),
-    EditorView.updateListener.of(update => { for (const tr of update.transactions) { const seen = tr.annotation(evidence); if (seen?.id && tr.docChanged && (tr.newDoc.length > 0)) { let added = ''; tr.changes.iterChanges((_a, _b, _c, _d, text) => { added += text.toString(); }); if (added.trim() && slicesWith(update.state.field(marks).runs, seen.mark)) onPaste?.(seen.id, added, update.view); } } }),
+    EditorView.updateListener.of(update => { for (const tr of update.transactions) { const seen = tr.annotation(evidence); seen?.handed?.users.add(update.state.field(editing)); if (seen?.id && tr.docChanged && (tr.newDoc.length > 0)) { let added = ''; tr.changes.iterChanges((_a, _b, _c, _d, text) => { added += text.toString(); }); if (added.trim() && slicesWith(update.state.field(marks).runs, seen.mark)) onPaste?.(seen.id, added, update.view); } } }),
   ];
 }
 const slicesWith = (runs, mark) => runs.some(([, item]) => item === mark);
@@ -302,4 +369,4 @@ const display = skip => ViewPlugin.define(view => ({
  * Everything an editor needs. `onPaste(id, text, view)` runs when text of unknown origin arrives. `skip(state, view)`
  * is the length of the text at the start that shows no marks. `classify` is described above.
  */
-export const authorship = ({ onPaste, skip = () => 0, classify } = {}) => [classify ? classifiers.of(classify) : [], marks, quickRun, undoable, events({ onPaste }), display(skip)];
+export const authorship = ({ onPaste, skip = () => 0, classify } = {}) => [classify ? classifiers.of(classify) : [], marks, editing, quickRun, undoable, events({ onPaste }), display(skip)];

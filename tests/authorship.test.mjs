@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { copyLineDown, copyLineUp, history, moveLineDown, redo, undo } from '@codemirror/commands';
-import { EditorState, Transaction } from '@codemirror/state';
+import { EditorSelection, EditorState, Transaction } from '@codemirror/state';
 import { adopt, declared, describe, each, editedSentences, fill, follow, fromRecord, kindOf, onlyKind, originOf, percentages, propertyChange, propertyFor, shares, toRecord } from '../authorship/core.js';
-import { answerPaste, authorship, confirmMine, copied, correctOrigin, evidence, marks, origin, setMarks } from '../authorship/extension.js';
+import { answerPaste, authorship, confirmMine, copied, correctOrigin, evidence, marks, origin, setMarks, typedText } from '../authorship/extension.js';
 
 /** `[내]…[AI]…` as `m:내|a:…` for easy reading. */
 export const shown = (text, { runs }) => { const parts = []; each(runs, 0, text.length, (from, to, mark) => { const kind = kindOf(mark), last = parts.at(-1); if (last?.[0] === kind) last[1] += text.slice(from, to); else parts.push([kind, text.slice(from, to)]); }); return parts.map(part => part.join(':')).join('|'); };
-const editor = (doc = '') => { const view = { state: EditorState.create({ doc, extensions: [history(), EditorState.allowMultipleSelections.of(true), authorship()] }), dispatch: (...specs) => { view.state = specs[0] instanceof Transaction ? specs[0].state : view.state.update(...specs).state; }, get shown() { return shown(view.state.doc.toString(), view.state.field(marks)); }, put(from, to, insert, userEvent, annotations = []) { view.dispatch({ changes: { from, to, insert }, userEvent, annotations }); }, paste(at, text, id = 'p') { view.put(at, at, text, 'input.paste', evidence.of({ mark: 'u:' + id, id, origins: { [id]: { kind: 'unknown', how: 'paste' } } })); } }; return view; };
+const editor = (doc = '') => { const view = { state: EditorState.create({ doc, extensions: [history(), EditorState.allowMultipleSelections.of(true), authorship()] }), dispatch: (...specs) => { view.state = specs[0] instanceof Transaction ? specs[0].state : view.state.update(...specs).state; }, get shown() { return shown(view.state.doc.toString(), view.state.field(marks)); }, /** `key` is what the person typed for it. */
+  put(from, to, insert, userEvent, annotations = [], key = /^input\.type(\.compose(\.start)?)?$/.test(userEvent) ? insert : '') { view.dispatch({ changes: { from, to, insert }, userEvent, annotations: [annotations, typedText.of(key)].flat() }); }, paste(at, text, id = 'p') { view.put(at, at, text, 'input.paste', evidence.of({ mark: 'u:' + id, id, origins: { [id]: { kind: 'unknown', how: 'paste' } } })); } }; return view; };
 
 test('노트에 이미 있는 표기를 읽는다', () => {
   const cases = {
@@ -86,6 +87,26 @@ test('P4: 한 번에, 또는 잇달아 들어온 20자가 넘는 글은 붙여�
   const list = editor(); for (let i = 0; i < 20; i++) put(list, '\n- ', 'input.type', i * 50); assert.equal(kinds(list), 'm');
   const ime = editor(); put(ime, '조합으로 한 번에 확정한 스무 자가 넘는 일본어 문장 같은 글', 'input.type.compose', 0); assert.equal(kinds(ime), 'm');
   const emoji = editor(); for (let i = 0; i < 20; i++) put(emoji, '👍🏽', 'input.type', i * 50); assert.equal(kinds(emoji), 'm');
+});
+test('실제로 누른 키나 입력기가 넘긴 글만큼만 내 글이다', () => {
+  const at = (doc, from, to, insert, key, event = 'input.type') => { const view = editor(); if (doc) view.put(0, 0, doc, 'input.type.compose'); view.put(from, to, insert, event, [], key); return view.shown; };
+  // Nobody pressed a key for it, whatever the event is called.
+  for (const event of ['input.type', 'input.type.compose', 'input.type.compose.start']) for (const text of ['a', '남', '남이 넣음', '- ', '\n']) assert.equal(at('', 0, 0, text, '', event), 'u:' + text, event);
+  // Snippets and additions: the letter that was typed stays 내 글.
+  assert.equal(at('/', 0, 1, '\\frac{}{}', '/'), 'u:\\frac{}{}'); assert.equal(at('', 0, 0, 'a 덧붙임', 'a'), 'm:a|u: 덧붙임'); assert.equal(at('', 0, 0, '앞a', 'a'), 'u:앞|m:a'); assert.equal(at('', 0, 0, '@@a@@', 'a'), 'u:@@|m:a|u:@@');
+  assert.equal(at('a', 0, 1, '\\frac{a}{}', '/'), 'u:\\frac{|m:a|u:}{}'); assert.equal(at('x+1', 0, 3, '\\frac{x+1}{}', '/'), 'u:\\frac{|m:x+1|u:}{}'); assert.equal(at('', 0, 0, 'banana', 'a'), 'u:banan|m:a');
+  assert.equal(at('a/', 0, 2, '\\frac{a}{}', '', ''), 'u:\\frac{|m:a|u:}{}'); assert.equal(at('나는 학교에 갔다.', 0, 10, '학교에 나는 다녀왔다.', '', ''), 'u:학교에 나는 다녀왔|m:다.'); // A rewritten sentence is not wrapped.
+  // What the editor adds for a key.
+  assert.equal(at('', 0, 0, '()', '('), 'm:()'); assert.equal(at('', 0, 0, '「」', '「'), 'm:「」'); assert.equal(at('[', 1, 1, '[]]', '['), 'm:[[]]'); assert.equal(at('', 0, 0, '\n- ', '\n'), 'm:\n- '); assert.equal(at('', 0, 0, '""', '"'), 'm:""');
+  // An input method hands over the whole word, the editor changes a part of it.
+  assert.equal(at('안녕', 1, 2, '녕하', '안녕하', 'input.type.compose'), 'm:안녕하'); assert.equal(at('간', 0, 1, '가나', '가나', 'input.type.compose'), 'm:가나'); assert.equal(at('안녕', 1, 2, '녕하 덧붙임', '안녕하', 'input.type.compose'), 'm:안녕하|u: 덧붙임');
+  // A plugin takes the key and inserts the letter itself, or something else.
+  assert.equal(at('', 0, 0, 'a', 'a', ''), 'm:a'); assert.equal(at('', 0, 0, 'ab', 'a', ''), 'u:ab'); assert.equal(at('', 0, 0, 'a', 'a', 'input.complete'), 'u:a');
+  const both = editor('가 나'); both.dispatch({ selection: { anchor: 0 } }); both.dispatch({ changes: [{ from: 0, insert: 'a' }, { from: 3, insert: 'a' }], userEvent: 'input.type', annotations: typedText.of('a') }); assert.equal(both.shown, 'm:a|u:가 나a');
+  const many = editor('가 나'); many.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(0), EditorSelection.cursor(3)]) }); many.dispatch({ changes: [{ from: 0, insert: 'a' }, { from: 3, insert: 'a' }], userEvent: 'input.type', annotations: typedText.of('a') }); assert.equal(many.shown, 'm:a|u:가 나|m:a');
+  // No question for short pieces, also when they come quickly; one for a long one, and the letter stays.
+  const quick = editor(); for (let i = 0; i < 9; i++) quick.put(quick.state.doc.length, quick.state.doc.length, '\\frac{}{}', 'input.type', Transaction.time.of(i * 50), '/'); assert.deepEqual(Object.keys(quick.state.field(marks).origins), []); assert.match(quick.shown, /^u:[^|]*$/);
+  const long = editor(); long.put(0, 0, 'a' + ' 긴 글'.repeat(20), 'input.type', [], 'a'); assert.match(long.shown, /^m:a\|u:/); assert.equal(Object.keys(long.state.field(marks).origins).length, 1);
 });
 test('이모지와 결합 문자는 나뉘지 않는다', () => {
   const at = (before, after) => shown(after, follow({ runs: fill(before.length, 'm'), origins: {} }, before, after));

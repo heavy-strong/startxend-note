@@ -54,12 +54,21 @@ export function showOrigins(el, { text, marks }, lineFrom, lineTo) {
     before = told.at(-1) ?? parts.at(-1)?.[1];
   }
 }
+const clear = el => { el.classList.remove('folio-line', ...Object.values(NAMES).map(name => 'folio-line-' + name)); el.removeAttribute('title'); delete el.dataset.folioFrom; };
+/** A callout in live preview, as a whole: `from`…`to` of the text are drawn in `el`. */
+export function showBlock(el, { text, marks }, from, to) {
+  clear(el);
+  const found = reader(marks)(from, to).filter(([a, b]) => /\S/.test(text.slice(a, b))).map(([, , mark]) => mark), kinds = [...new Set(found.map(kindOf))], main = ['a', 'q', 'u', 'm'].find(kind => kinds.includes(kind));
+  el.dataset.folioKinds = kinds.join(''); if (!main || main === MINE) return;
+  const labels = new Set(found.filter(mark => kindOf(mark) === main).map(mark => describe(mark, marks.origins)));
+  el.classList.add('folio-line', 'folio-line-' + NAMES[main]); if (main !== UNKNOWN) el.dataset.folioFrom = labels.size === 1 ? [...labels][0] : describe(main, {});
+}
 /**
  * A cell of a table in live preview. Only its words are known, so it has a kind only if they have the same one
  * wherever they are in the note.
  */
 export function showCell(el, { text, marks }) {
-  el.classList.remove('folio-line', ...Object.values(NAMES).map(name => 'folio-line-' + name)); el.removeAttribute('title');
+  clear(el);
   const words = el.textContent.trim(); if (!words) return;
   const kinds = new Set(), titles = new Set(), read = reader(marks);
   for (let at = text.indexOf(words), i = 0; at >= 0; at = text.indexOf(words, at + 1)) { if (++i > 50) { kinds.add('u').add('m'); break; } for (const [a, b, mark] of read(at, at + words.length)) if (/\S/.test(text.slice(a, b))) { kinds.add(kindOf(mark)); titles.add(describe(mark, marks.origins)); } }

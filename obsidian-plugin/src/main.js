@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { Notice, MarkdownView, Plugin, TFile, editorInfoField, normalizePath } from 'obsidian';
 import { Annotation, Transaction } from '@codemirror/state';
 import { EditorView, ViewPlugin } from '@codemirror/view';
@@ -6,9 +7,9 @@ import { answerPaste, authorship, confirmMine, correctOrigin, marks, origin, set
 import { frontmatter } from '../../notes.js';
 import { decodeFile, encodeText } from '../../shared/filetext.js';
 import { Notes } from './notes.js';
-import { showCell, showOrigins, showUnknown } from './reading.js';
+import { showBlock, showCell, showOrigins, showUnknown } from './reading.js';
 
-const SHOW = { all: '모두', m: '내 글만', a: 'AI만', off: '끄기' }, UNSAVED = 'folio-authorship-records';
+const SHOW = { all: '모두', m: '내 글만', a: 'AI만', off: '끄기' }, UNSAVED = 'folio-authorship-records', SEEN = 'folio-first-seen';
 /** Marks that this plugin puts into an editor are no edit of the person. */
 const shown = Annotation.define();
 const added = tr => { let text = ''; tr.changes.iterChanges((_a, _b, _c, _d, insert) => { text += insert.toString(); }); return text; };
@@ -45,7 +46,7 @@ export default class FolioAuthorship extends Plugin {
     this.app.workspace.onLayoutReady(() => void this.start());
   }
   async start() {
-    const { adapter } = this.app.vault, storage = { load: () => this.app.loadLocalStorage(UNSAVED), save: value => this.app.saveLocalStorage(UNSAVED, Object.keys(value).length ? value : null) };
+    const { adapter } = this.app.vault, storage = { load: () => this.app.loadLocalStorage(UNSAVED), save: value => this.app.saveLocalStorage(UNSAVED, Object.keys(value).length ? value : null), seen: value => value ? this.app.saveLocalStorage(SEEN, true) : this.app.loadLocalStorage(SEEN) };
     const notes = new Notes(adapter.getBasePath(), {
       marks: note => this.marksChanged(note), replace: (note, text) => this.replace(note, text), copy: (note, text, marks) => this.copy(note, text, marks),
       rewrite: (path, change) => this.rewrite(path, change), orphan: (note, kept) => this.orphan(note, kept), notice: text => new Notice(text, 10_000), error: error => console.error('Folio Authorship:', error),
@@ -60,8 +61,15 @@ export default class FolioAuthorship extends Plugin {
     // Obsidian does not look at the file again before it writes. `write` is put back when the plugin is turned off.
     const { write } = adapter, own = Object.hasOwn(adapter, 'write'), watched = function (path, data, ...rest) { notes.quiet(() => notes.beforeWrite(path, data)); return write.call(this, path, data, ...rest); };
     adapter.write = watched; this.register(() => { if (adapter.write !== watched) return; if (own) adapter.write = write; else delete adapter.write; });
+    // The write waits in a queue. Look once more at the very last moment.
+    const files = adapter.fsPromises, root = adapter.getBasePath();
+    if (typeof files?.writeFile === 'function') {
+      const last = Object.create(files, { writeFile: { value: (file, data, ...rest) => { if (typeof file === 'string' && file.endsWith('.md')) notes.quiet(() => notes.beforeWrite(path.relative(root, file).split(path.sep).join('/').normalize('NFC'), data)); return files.writeFile(file, data, ...rest); } } });
+      adapter.fsPromises = last; this.register(() => { if (adapter.fsPromises === last) adapter.fsPromises = files; });
+    }
     this.registerEvent(this.app.workspace.on('active-leaf-change', () => this.showShares())); this.registerEvent(this.app.workspace.on('file-open', () => this.showShares()));
     this.app.workspace.iterateAllLeaves(leaf => { if (leaf.view instanceof MarkdownView) { const cm = leaf.view.editor?.cm; if (cm) this.attach(cm); this.redraw(leaf.view); } });
+    this.registerEvent(this.app.workspace.on('resize', () => { for (const bar of document.querySelectorAll('.folio-ask')) this.lift(bar); }));
     this.showShares();
   }
   onunload() {
@@ -88,7 +96,7 @@ export default class FolioAuthorship extends Plugin {
       if (text || !note.text) this.notes.changed(note, text);
       queueMicrotask(() => { for (const [other, at] of this.views) if (at === path) this.put(other, note); });
     } else { this.notes.edited(note, text, value, state.doc); if (this.others(view, path)) queueMicrotask(() => { for (const [other, at] of this.views) if (at === path) this.put(other, note); }); }
-    if (view.dom.querySelector('.cm-table-widget')) this.drawSoon(path);
+    if (view.dom.querySelector('.cm-table-widget, .cm-callout')) this.drawSoon(path);
     this.showShares();
   }
   others(view, path) { for (const [other, at] of this.views) if (other !== view && at === path) return true; return false; }
@@ -106,8 +114,8 @@ export default class FolioAuthorship extends Plugin {
     view.dispatch({ changes: edits(note.text, text), annotations: origin.of({ kind: 'changed' }) }); return true;
   }
   async create(folder, title, text, marks) {
-    const { vault } = this.app; let path; for (let i = 0; ; i++) { path = normalizePath(`${folder ? folder + '/' : ''}${title}${i ? ' ' + (i + 1) : ''}.md`); if (!await vault.adapter.exists(path)) break; }
-    const file = await vault.create(path, text); if (marks) this.notes.absorb(this.notes.get(path), toRecord(marks, text)); return file;
+    const { vault } = this.app; let path, file; for (let i = 0; !file; i++) { path = normalizePath(`${folder ? folder + '/' : ''}${title}${i ? ' ' + (i + 1) : ''}.md`); if (await vault.adapter.exists(path)) continue; try { file = await vault.create(path, text); } catch (error) { if (!await vault.adapter.exists(path)) throw error; } } // Two at the same time want the same name.
+    if (marks) this.notes.absorb(this.notes.get(path), toRecord(marks, text)); return file;
   }
   async copy(note, text, marks) {
     const at = note.path.lastIndexOf('/'), file = await this.create(at < 0 ? '' : note.path.slice(0, at), `${note.path.slice(at + 1, -3)} (충돌 ${window.moment().format('YYYY-MM-DD HHmm')})`, text, marks);
@@ -137,10 +145,15 @@ export default class FolioAuthorship extends Plugin {
       const mark = answerPaste(cm, id, kind, kind === 'a' ? { text } : {}); if (!mark || kind === 'm') return close();
       bar.empty(); bar.createSpan({ text: `${LABELS[kindOf(mark)]}(으)로 표시했습니다.` });
       const input = bar.createEl('input', { type: 'text', attr: { 'aria-label': kind === 'a' ? 'AI 도구' : '출처', placeholder: kind === 'a' ? '도구 이름 (선택)' : '책, 주소 등 (선택)', maxlength: '200' } }), keep = () => { if (input.value.trim()) updateOrigin(cm, mark, { [kind === 'a' ? 'tool' : 'source']: input.value.trim() }); };
-      input.addEventListener('input', () => later(60_000)); input.addEventListener('change', keep); input.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); keep(); close(); cm.focus(); } }); later(20_000);
+      input.addEventListener('input', () => later(60_000)); input.addEventListener('change', keep); input.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); keep(); close(); cm.focus(); } }); later(20_000); this.lift(bar);
       button('완료', () => { keep(); close(); });
     };
-    button('AI', () => answer('a')); button('인용', () => answer('q')); button('내 글', () => answer('m')); button('✕', close, '답하지 않으면 출처 모름으로 둡니다');
+    this.lift(bar); button('AI', () => answer('a')); button('인용', () => answer('q')); button('내 글', () => answer('m')); button('✕', close, '답하지 않으면 출처 모름으로 둡니다');
+  }
+  /** The status bar lies over the lowest lines of the window, more or less far to the left. */
+  lift(bar) {
+    bar.style.removeProperty('--folio-ask-up'); const status = bar.ownerDocument.querySelector('.status-bar'); if (!status) return;
+    const low = status.getBoundingClientRect(), own = bar.getBoundingClientRect(); if (low.height && own.right > low.left && own.bottom > low.top) bar.style.setProperty('--folio-ask-up', `${Math.ceil(own.bottom - low.top)}px`);
   }
   currentNote() { const path = this.app.workspace.getActiveFile(); return this.notes && path?.extension === 'md' ? this.notes.get(path.path) : null; }
   confirm(editor) {
@@ -171,12 +184,20 @@ export default class FolioAuthorship extends Plugin {
   }
   redraw(view) {
     if (view.getMode() === 'preview') view.previewMode.rerender(true);
-    else if (this.notes && !this.stopped && view.file?.extension === 'md') for (const cell of view.contentEl.querySelectorAll('.cm-table-widget .table-cell-wrapper')) if (!cell.querySelector('.cm-editor')) showCell(cell, this.notes.get(view.file.path));
+    else if (this.notes && !this.stopped && view.file?.extension === 'md') {
+      const note = this.notes.get(view.file.path), cm = view.editor?.cm;
+      for (const cell of view.contentEl.querySelectorAll('.cm-table-widget .table-cell-wrapper')) if (!cell.querySelector('.cm-editor')) showCell(cell, note);
+      if (cm?.state.doc.toString() === note.text) for (const callout of view.contentEl.querySelectorAll('.cm-callout')) {
+        const el = callout.querySelector('.markdown-rendered'), { doc } = cm.state; if (!el || callout.parentElement?.closest('.cm-callout')) continue;
+        const first = doc.lineAt(cm.posAtDOM(callout)); let last = first; while (last.number < doc.lines && /^\s*>/.test(doc.line(last.number + 1).text)) last = doc.line(last.number + 1);
+        if (/^\s*>/.test(first.text)) showBlock(el, note, first.from, last.to);
+      }
+    }
   }
   draw(el, context) {
     if (this.stopped) return; if (el.matches('.table-cell-wrapper')) { if (context.sourcePath) this.drawSoon(context.sourcePath); return; }
     const info = context.getSectionInfo(el); if (el.querySelector('.metadata-container, .frontmatter') && !el.querySelector('p')) return;
-    if (!this.notes || !info || !context.sourcePath?.endsWith('.md')) { if (/\S/.test(el.textContent)) showUnknown(el); return; }
+    if (!this.notes || !info || !context.sourcePath?.endsWith('.md')) { if (/\S/.test(el.textContent)) showUnknown(el); if (el.querySelector('.callout') && context.sourcePath) this.drawSoon(context.sourcePath); return; }
     const note = this.notes.get(context.sourcePath), text = info.text.replace(/\r\n?/g, '\n');
     showOrigins(el, { text, marks: text === note.text ? note.marks : follow(note.marks, note.text, text) }, info.lineStart, info.lineEnd);
   }
