@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { adopt, describe, describeText, fill, fromRecord, kindOf, lengthOf, onlyKind, textOf, toRecord } from '../authorship/core.js';
-import { addDays, aiPieces, belongs, countsAsOwn, dressed, entry, folded, insertion, INTERVALS, isClose, knowledge, likeness, locate, monthly, parseIntervals, quoted, recalls, shownFor, snap, sourcesIn, states, subjectAt, todays, veil } from '../growth.js';
-import { holds, mergeGrowth, readGrowth } from '../shared/growth.js';
+import { addDays, aiPieces, answeredOn, belongs, countsAsOwn, dressed, entry, folded, insertion, INTERVALS, isClose, isOther, knowledge, likeness, locate, mayBelong, monthly, parseIntervals, quoted, recalls, shownFor, snap, sourcesIn, states, subjectAt, todays, veil } from '../growth.js';
+import { unclosed } from '../notes.js';
+import { holds, mergeGrowth, quickHash, readGrowth } from '../shared/growth.js';
 
 /** `[['m', '글'], ['a:x', '글']]` → a note and its marks. */
 function made(parts, title = '노트') {
@@ -79,14 +80,18 @@ test('knowledge is only what was typed in the dialog and is still in the note', 
 });
 
 test('questions come back after growing pauses, at most five a day, and the later answer of a day counts', () => {
-  const item = entry('recall', { question: '?' }, at('2026-12-01')), answer = (result, day, hour = 12) => entry('answer', { recall: item.id, result }, new Date(`${day}T${String(hour).padStart(2, '0')}:00:00`)), due = (...answers) => recalls([item, ...answers])[0].due;
+  const item = entry('recall', { question: '?' }, at('2026-12-01')), answer = (result, day, hour = 12) => entry('answer', { recall: item.id, result }, new Date(`${day}T${String(hour).padStart(2, '0')}:00:00`)), later = list => recalls(list, INTERVALS, '2040-01-01')[0].due, due = (...answers) => later([item, ...answers]);
   assert.equal(due(), '2026-12-04'); assert.equal(due(answer('right', '2026-12-04')), '2026-12-11'); assert.equal(due(answer('partly', '2026-12-04')), '2026-12-07');
   assert.equal(due(answer('right', '2026-12-04'), answer('right', '2026-12-11'), answer('wrong', '2027-01-01')), '2027-01-04');
   assert.equal(due(answer('right', '2026-12-04', 9), answer('wrong', '2026-12-04', 10)), '2026-12-07'); assert.equal(addDays('2026-12-30', 3), '2027-01-02'); assert.equal(addDays('2027-03-13', 1), '2027-03-14');
-  let last = '2026-12-01'; const many = []; for (let i = 0; i < 9; i++) { last = recalls([item, ...many])[0].due; many.push(answer('right', last)); } assert.equal(recalls([item, ...many])[0].due, addDays(last, INTERVALS.at(-1)));
+  let last = '2026-12-01'; const many = []; for (let i = 0; i < 9; i++) { last = later([item, ...many]); many.push(answer('right', last)); } assert.equal(later([item, ...many]), addDays(last, INTERVALS.at(-1)));
   assert.deepEqual(recalls([item, entry('stop', { recall: item.id })]), []);
   const list = Array.from({ length: 8 }, (_, i) => recalls([entry('recall', {}, at(`2026-12-0${i + 1}`))])[0]); assert.deepEqual(todays(list, '2026-12-25').map(one => one.item.day.at(-1)), ['1', '2', '3', '4', '5']); assert.equal(todays(list, '2026-12-03').length, 0);
   list[0].answers = [{ day: '2026-12-25' }]; assert.equal(todays(list, '2026-12-25').length, 4);
+  // A question that was answered today and then stopped was one of the five.
+  const asked = [item, answer('right', '2026-12-25'), entry('stop', { recall: item.id })]; assert.equal(answeredOn(asked, '2026-12-25'), 1); assert.equal(answeredOn(asked, '2026-12-24'), 0); assert.equal(todays(list.slice(1), '2026-12-25', 5, answeredOn(asked, '2026-12-25')).length, 4);
+  // The clock was a year ahead for one answer: the next question does not wait for that year.
+  const late = [item, answer('right', '2026-12-04'), answer('right', '2027-12-11')], today = '2026-12-12'; assert.equal(recalls(late, INTERVALS, today)[0].due, '2026-12-25'); assert.equal(recalls([...late, answer('right', '2026-12-25')], INTERVALS, '2026-12-25')[0].due, addDays('2026-12-25', 60)); assert.equal(recalls([entry('recall', {}, at('2027-12-01'))], INTERVALS, today)[0].due, today); assert.equal(recalls([item, answer('right', '2026-12-13')], INTERVALS, today)[0].due, '2026-12-20'); // One day is only another time zo
   assert.deepEqual(parseIntervals('2, 5 9'), [2, 5, 9]); for (const bad of ['', '5, 3', '0', 'a', '1.5', '3,3']) assert.equal(parseIntervals(bad), null, bad);
 });
 
@@ -120,9 +125,13 @@ test('a month shows how much came back after how long, and subjects, but no rate
   const month = monthly([{ note: {}, entries }], '2026-12'); assert.deepEqual(month.gaps.map(({ right, wrong }) => [right, wrong]), [[1, 0], [0, 1], [0, 0]]); assert.equal(month.asked, 2); assert.equal(month.rewritten.length, 1); assert.equal(month.changed.length, 0); assert.ok(!('rate' in month));
 });
 
-test('entries are recognised by the AI text or passage they are about', () => {
+test('AI text or a passage alone does not say which note is meant; the whole text or own text does', () => {
   const one = made([['a:x', AI]]), value = { version: 1, seen: {}, entries: [entry('check', { sources: ref(one), state: 'checked' })] };
-  assert.equal(belongs(value, 'x', one.marks.origins), true); assert.equal(belongs(value, 'x', { other: { kind: 'ai', text: AI } }), true); assert.equal(belongs(value, 'x', { other: { kind: 'ai', text: '전혀 다른 AI 글이 여기에 있습니다' } }), false);
+  assert.equal(belongs(value, 'x', one.marks.origins), false); assert.equal(belongs({ ...value, entries: [entry('recall', { quote: AI })] }, AI + ' 더', {}), false);
+  assert.equal(belongs({ ...value, seen: { print: quickHash(AI) } }, AI, {}), true); assert.equal(belongs({ ...value, seen: { print: quickHash(' \n') } }, ' \n', {}), false); const own = entry('thought'); assert.equal(belongs({ ...value, entries: [own] }, 'x', { [own.id]: { kind: 'me' } }), true);
+  // Under the same name it is enough.
+  assert.equal(mayBelong(value, 'x', one.marks.origins), true); assert.equal(mayBelong(value, 'x', { other: { kind: 'ai', text: AI } }), true); assert.equal(mayBelong(value, 'x', { other: { kind: 'ai', text: '전혀 다른 AI 글이 여기에 있습니다' } }), false);
+  assert.equal(isOther(AI, '회의는 화요일에 하기로 했다. 준비물은 노트북과 충전기.'), true); assert.equal(isOther(AI, '앞에 새로 쓴 글. 높은 산에서는 기압이 낮아서 그렇다.'), false); assert.equal(isOther('짧은 글', '전혀 다른 말'), false);
 });
 
 test('the link from own text to its entry survives the record and another writer', () => {
@@ -149,4 +158,10 @@ test('a text written again takes the place of the earlier one in the list, and o
   const all = made(texts.map((text, i) => ['m:' + items[i].id, text + '\n'])), list = (keep, entries = items) => { const parts = made(texts.flatMap((text, i) => keep.includes(i) ? [['m:' + items[i].id, text + '\n']] : [])); return knowledge(parts.note, parts.marks, entries).map(one => one.text); };
   assert.deepEqual(knowledge(all.note, all.marks, items).map(one => one.text), [texts[2]]); assert.deepEqual(list([0, 2]), [texts[2]], 'the middle one was deleted'); assert.deepEqual(list([0, 1]), [texts[1]]); assert.deepEqual(list([0]), [texts[0]], 'the later ones were deleted');
   const loop = [{ ...items[0], replaces: items[1].id }, items[1]]; assert.ok(list([0, 1], loop).length <= 1); assert.equal(list([0], [{ ...items[0], replaces: items[0].id }]).length, 1);
+});
+
+test('own text never goes into a comment or code that is still open', () => {
+  for (const open of ['%%', '```', '$$', '<!--', '글 %% 뒤']) for (const content of [`글\n\n${open}\n가려진 글\n`, `---\na: 1\n---\n글\n\n## 내 생각\n\n먼저 쓴 글\n\n${open}\n가려진 글\n`]) {
+    const { text } = put({ title: '제목', content, tags: [] }, null, 'thought', value('새로 쓴 내 글입니다')); const before = text.slice(0, text.indexOf('새로 쓴')); assert.equal(unclosed(before), '', text); assert.equal(text.replace(/## 내 생각\n\n\*\*제목\*\* · 2026-12-25\n\n새로 쓴 내 글입니다\n\n/, ''), content, text);
+  }
 });

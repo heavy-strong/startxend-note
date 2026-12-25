@@ -230,7 +230,7 @@ export class FolderVault {
   asideGrowth(rel) {
     const old = this.growthFile(rel); if (!fs.existsSync(old)) return;
     const stem = [...path.basename(old, '.json')]; while (Buffer.byteLength(stem.join('')) > 200) stem.pop();
-    moveNew(old, path.join(path.dirname(old), `${stem.join('')}~before-${randomUUID().slice(0, 8)}.json`));
+    const next = path.join(path.dirname(old), `${stem.join('')}~before-${randomUUID().slice(0, 8)}.json`); moveNew(old, next); return path.relative(path.join(this.own, 'growth'), next);
   }
   /** Gives notes their entries. Returns `{ name, growth }` for files whose note is not in `known`. */
   attachGrowth(notes, known = notes.map(note => note.path)) {

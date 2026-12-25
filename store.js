@@ -4,7 +4,7 @@ import { absorbed, adopt, confirmation, declared, fill, follow, fromRecord, hasC
 import { changesBetween, distance, merge3 } from './shared/merge.js';
 import { holds, mergeGrowth, quickHash, readGrowth } from './shared/growth.js';
 import { invalidTitle, pathKey } from './shared/names.js';
-import { belongs } from './growth.js';
+import { belongs, isOther, mayBelong } from './growth.js';
 
 const SAVE_DELAY = 400, MAX_DELAY = 2000, RETRY = 5000, RECORD_RETRY = 30_000;
 const RECENT = 10_000;      // How long an older version may still be what another app started from.
@@ -52,7 +52,7 @@ export class NoteStore {
     for (const file of vault.notes) this.add(file).star = starred.has(pathKey(file.path));
     for (const item of vault.trash) this.add(item, { deleted: true });
     const count = await this.recover();
-    await this.findGrowth(); this.refreshGrowth();
+    await this.checkGrowth(); await this.findGrowth(); this.refreshGrowth();
     return count;
   }
   /** Edits that a crash or a failed save kept from the disk. */
@@ -137,6 +137,14 @@ export class NoteStore {
   /** The text by which a file finds its note again has to be the present one. */
   refreshGrowth() { for (const note of this.notes) { const record = this.record(note); if (record.growth && !note.deleted && !note.readonly && record.growth.seen?.print !== quickHash(note.content)) { record.growth = mergeGrowth(record.growth, this.growthValue(note)); record.growthDirty = true; } } if (this.notes.some(note => this.record(note).growthDirty)) void this.enqueue(() => this.saveAllGrowth()); }
   belongs(note, growth) { return belongs(growth, note.content, this.marksOf(note).origins); }
+  /** Files that became another note while no app was open. The record of who wrote it still holds the old text. */
+  async checkGrowth() {
+    if (!this.bridge.asideGrowth) return; // In the browser nobody else writes the notes.
+    for (const note of this.notes) {
+      const record = this.record(note), { growth, stored } = record; if (note.deleted || note.readonly || !growth || !stored?.text || growth.seen?.print === quickHash(note.content) || growth.seen?.print !== quickHash(stored.text) || !isOther(stored.text, note.content)) continue;
+      const name = await this.bridge.asideGrowth(note.path).catch(() => null); if (name) { this.lostGrowth.push({ name, growth }); record.growth = null; }
+    }
+  }
   /** Files whose note was renamed while no app was open. Only when it can be one note alone. */
   async findGrowth(notes = this.notes.filter(note => !note.deleted && !note.readonly && !this.record(note).growth)) {
     const left = [];
@@ -453,7 +461,7 @@ export class NoteStore {
     if (lostGrowth) {
       this.lostGrowth = lostGrowth; const fresh = added.map(file => this.exactly(file.path)).filter(note => note && !before.has(note) && !note.readonly);
       // A new note under the name of an old one: its entries are about other text.
-      for (const note of fresh) { const record = this.record(note); if (!record.growth || this.belongs(note, record.growth)) continue; record.growth = null; await this.bridge.asideGrowth(note.path).catch(() => {}); }
+      for (const note of fresh) { const record = this.record(note); if (!record.growth || mayBelong(record.growth, note.content, this.marksOf(note).origins)) continue; record.growth = null; await this.bridge.asideGrowth(note.path).catch(() => {}); }
       await this.findGrowth(fresh.filter(note => !this.record(note).growth));
     }
     for (const path of removed) {

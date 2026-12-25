@@ -103,5 +103,5 @@ function render(source, env) {
   const props = front.props.length && !env.embedded ? `<table class="properties"><tbody>${front.props.map(([key, item]) => `<tr><th>${esc(key)}</th><td>${[].concat(item).map(part => /^(tags?)$/i.test(key) && part ? `<button class="tag-link" data-tag="${esc(part.replace(/^#/, ''))}">#${esc(part.replace(/^#/, ''))}</button>` : value(part)).join(Array.isArray(item) ? ' ' : '')}</td></tr>`).join('')}</tbody></table>` : '';
   return props + md.render(body, { ...env, offset: front.lines, source, start: front.length });
 }
-/** `lookup(target)` returns `{ content, marks }` for an existing note, otherwise null. With `marks` the origin of the text is shown. */
-export const markdown = (source, { lookup, marks = null } = {}) => render(source, { lookup, marks, depth: 0, embedded: false, chain: [source], embeds: { count: 0 } });
+/** `lookup(target)` returns `{ content, marks }` for an existing note, otherwise null. With `marks` the origin of the text is shown. Without `embeds` other notes are only links. */
+export const markdown = (source, { lookup, marks = null, embeds = true } = {}) => render(source, { lookup, marks, depth: embeds ? 0 : 2, embedded: false, chain: [source], embeds: { count: 0 } });

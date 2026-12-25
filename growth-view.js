@@ -2,9 +2,10 @@
 import { fromRecord, LABELS, originOf, percentages, sentences, shares, slice, splice, toRecord } from './authorship/core.js';
 import { localDay } from './core.js';
 import { createEditor } from './editor.js';
-import { aiPieces, countsAsOwn, daysBetween, dressed, entry, folded, foldingOff, insertion, INTERVALS, isClose, knowledge, monthly, parseIntervals, PER_DAY, questionFor, quoted, QUOTE_MAX, recalls, RESULTS, shownFor, sourceOf, sourcesIn, STATES, states, subjectAt, todays, typedText, veil } from './growth.js';
+import { aiPieces, answeredOn, countsAsOwn, daysBetween, dressed, entry, folded, foldingOff, insertion, INTERVALS, isClose, knowledge, monthly, parseIntervals, PER_DAY, questionFor, quoted, QUOTE_MAX, recalls, RESULTS, shownFor, sourceOf, sourcesIn, STATES, states, subjectAt, todays, typedText, veil } from './growth.js';
 import { info } from './notes.js';
 import { escapeHTML, markdown } from './markdown.js';
+import { quickHash } from './shared/growth.js';
 
 const $ = selector => document.querySelector(selector), esc = value => escapeHTML(String(value ?? '')).replaceAll("'", '&#39;');
 const korean = day => { const [, month, date] = day.split('-').map(Number); return `${month}월 ${date}일`; };
@@ -27,7 +28,7 @@ export function createGrowth(app) {
     const marks = marksOf(note), pieces = states(note.content, marks, entriesOf(note)), parts = partsOf(note), ai = pieces.length > 0;
     editor.layer(parts, pieces);
     $('#fold-bar').hidden = !parts.length;
-    if (parts.length) $('#fold-text').textContent = `AI 글 ${parts.length > 1 ? parts.length + '곳을' : '을'} 접어 두었습니다. 펼치기 전에 내 생각을 써 보세요.`;
+    if (parts.length) $('#fold-text').textContent = `AI 글${parts.length > 1 ? ` ${parts.length}곳을` : '을'} 접어 두었습니다. 펼치기 전에 내 생각을 써 보세요.`;
     $('#rewrite').hidden = $('#check-label').hidden = !ai; $('#growth-bar').hidden = Boolean(note.readonly);
     showTarget();
     const shown = veil(note.content, marks, parts, text => `*접어 둔 AI 글 ${text.replace(/\s/g, '').length}자*`);
@@ -101,7 +102,8 @@ export function createGrowth(app) {
   /** Both texts next to each other. Nothing can be changed here any more. */
   function reveal(label, html) { writer.setReadOnly(true); other({ label, html }); $('#write-other').focus(); }
   /** Text of a note with the marks it has everywhere else: who wrote it, and the state of AI text. */
-  const marked = (note, text, marks) => markdown(text, { lookup: app.lookup, marks: marks && dressed(marks, states(text, marks, entriesOf(note))) });
+  // Another note in it is only a link: its AI text may be unchecked.
+  const marked = (note, text, marks) => markdown(text, { lookup: app.lookup, embeds: false, marks: marks && dressed(marks, states(text, marks, entriesOf(note))) });
   /** Several parts of a note as one text. */
   function excerpt(note, parts) {
     const marks = marksOf(note), texts = parts.map(part => note.content.slice(part.from, part.to)), runs = splice([], [{ from: 0, to: 0, runs: parts.flatMap((part, i) => [...(i ? [[2, 'm']] : []), ...slice(marks.runs, part.from, part.to)]) }]);
@@ -117,8 +119,13 @@ export function createGrowth(app) {
     else { const marks = marksOf(note); store.edit(note, next, { runs: splice(marks.runs, [{ from, to: from, runs }]), origins: { ...marks.origins, ...origins } }); }
     if (note.content !== next) { say('노트에 넣지 못했습니다. 쓰던 글은 그대로 있습니다.'); return false; }
     const counts = type !== 'rewrite' || countsAsOwn(value); open.saved = true; if (counts) void store.addGrowth(note, [item]);
-    const kept = drafts()[key]?.at; store.flush().then(() => { if (drafts()[key]?.at === kept) setDraft(key, null); }).catch(() => {}); // Until then the draft is the only other copy.
+    clearDraft(note, key);
     app.changed(); return { item, counts };
+  }
+  /** Until the note is on the disk the draft is the only other copy. Another program can hold that up for long. */
+  function clearDraft(note, key) {
+    const kept = drafts()[key]?.at; if (!kept) return;
+    const look = () => { if (drafts()[key]?.at !== kept || !store.notes.includes(note)) return; if (store.isDirty(note)) setTimeout(look, 2000); else setDraft(key, null); }; store.flush().then(look, look);
   }
   const nothing = () => !/\S/.test(writer.text) && (say('먼저 내용을 써 주세요.'), writer.view.focus(), true);
 
@@ -149,7 +156,7 @@ export function createGrowth(app) {
       reveal('AI 글', marked(note, ai.text, ai.marks)); actions([changeButton(note, subject), ['닫기', () => $('#write-dialog').close(), 'primary']]);
       say(!done.counts ? '노트에 저장했습니다. 직접 입력한 글이 거의 없어 내 지식으로 기록하지는 않았습니다.' : close ? '내 지식으로 저장했습니다. AI 글과 표현이 거의 같습니다.' : '내 지식으로 저장했습니다.');
     };
-    show({ type: 'rewrite', note, key: `rewrite:${replaces ?? sources.map(source => source.id).join()}:${quote.length}`, title: '내 말로 다시 쓰기', hint: `${subject} — 기억나는 대로 설명해 보세요.`, otherLabel: 'AI 글', cover: '다 쓰면 AI 글이 여기에 보입니다.', submit: save, buttons: [['저장하고 비교하기', save, 'primary']] });
+    show({ type: 'rewrite', note, key: `rewrite:${replaces ?? sources.map(source => source.id).join()}:${quickHash(quote)}`, title: '내 말로 다시 쓰기', hint: `${subject} — 기억나는 대로 설명해 보세요.`, otherLabel: 'AI 글', cover: '다 쓰면 AI 글이 여기에 보입니다.', submit: save, buttons: [['저장하고 비교하기', save, 'primary']] });
   }
   function change(note = app.current(), subject = note && subjectAt(note, marksOf(note), entriesOf(note), app.mode() === 'preview' ? 0 : editor.selection.from)) {
     if (!note) return toast('먼저 노트를 여세요.');
@@ -172,7 +179,7 @@ export function createGrowth(app) {
   }
   const everything = () => app.active().filter(note => !note.readonly && entriesOf(note).length).map(note => ({ note, entries: entriesOf(note) }));
   const listed = () => everything().flatMap(({ note, entries }) => recalls(entries, intervals()).map(one => ({ note, ...one })));
-  function today(list = listed(), day = localDay()) { const due = list.filter(one => one.due <= day || one.answers.at(-1)?.day === day); return todays(due.filter(({ note, item, due: when }) => when > day || shownFor(note, marksOf(note), entriesOf(note), item)), day, PER_DAY); }
+  function today(list = listed(), day = localDay()) { const due = list.filter(one => one.due <= day || one.answers.at(-1)?.day === day); return todays(due.filter(({ note, item, due: when }) => when > day || shownFor(note, marksOf(note), entriesOf(note), item)), day, PER_DAY, everything().reduce((sum, { entries }) => sum + answeredOn(entries, day), 0)); }
   function answer({ note, item }) {
     const subject = String(item.subject ?? note.title);
     const seeNote = () => {

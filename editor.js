@@ -1,5 +1,5 @@
 import { autocompletion, closeBrackets, closeBracketsKeymap, closeCompletion, completionKeymap } from '@codemirror/autocomplete';
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { defaultKeymap, history, historyKeymap, indentWithTab, redo, undo } from '@codemirror/commands';
 import { HighlightStyle, indentUnit, syntaxHighlighting } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
@@ -52,7 +52,8 @@ const frontLength = ({ doc }) => {
 
 // ── Folded AI text (docs/growth.md) ────────────────────────────────────────
 // Folding only changes the display. `parts` are the folded ranges, `pieces` the states of AI text.
-export const setLayer = StateEffect.define(), unfold = StateEffect.define();
+/** `released`: the composition that was stopped is over. */
+export const setLayer = StateEffect.define(), unfold = StateEffect.define(), released = StateEffect.define();
 class Fold extends WidgetType {
   constructor(size) { super(); this.size = size; }
   eq(other) { return other.size === this.size; }
@@ -64,28 +65,46 @@ class Fold extends WidgetType {
 }
 const moved = (list, changes) => list.map(item => ({ ...item, from: changes.mapPos(item.from, 1), to: changes.mapPos(item.to, -1) })).filter(item => item.to > item.from);
 /** After a key unfolded text, the rest of that key press, word or repeat must not delete it either. */
-const PAUSE = 1000, OPEN = { parts: [], time: -Infinity };
+const PAUSE = 1000, OPEN = { parts: [], time: -Infinity, held: false };
 const layerOf = (parts, pieces, doc, shut = OPEN) => ({ parts, pieces, shut, folds: Decoration.set(parts.map(({ from, to }) => Decoration.replace({ widget: new Fold(doc.sliceString(from, to).replace(/\s/g, '').length) }).range(from, to))) });
 export const layer = StateField.define({
   create: state => layerOf([], [], state.doc),
   update(value, tr) {
     if (tr.docChanged && (value.parts.length || value.pieces.length || value.shut.parts.length)) value = layerOf(moved(value.parts, tr.changes), moved(value.pieces, tr.changes), tr.newDoc, { ...value.shut, parts: moved(value.shut.parts, tr.changes) });
-    for (const effect of tr.effects) { if (effect.is(setLayer)) value = layerOf(effect.value.parts, effect.value.pieces, tr.newDoc, value.shut); if (effect.is(unfold)) value = layerOf([], value.pieces, tr.newDoc, effect.value ? { parts: value.parts.length ? value.parts : value.shut.parts, time: tr.annotation(Transaction.time) } : OPEN); }
+    for (const effect of tr.effects) { if (effect.is(setLayer)) value = layerOf(effect.value.parts, effect.value.pieces, tr.newDoc, value.shut); if (effect.is(unfold)) value = layerOf([], value.pieces, tr.newDoc, effect.value ? { parts: value.parts.length ? value.parts : value.shut.parts, time: tr.annotation(Transaction.time), held: Boolean(effect.value.held) } : OPEN); if (effect.is(released) && value.shut.held) value = { ...value, shut: { ...value.shut, held: false, time: tr.annotation(Transaction.time) } }; }
     return value;
   },
   provide: field => [EditorView.decorations.from(field, value => value.folds), EditorView.atomicRanges.of(view => view.state.field(field).folds)],
 });
+/** What a change must not delete: text that is folded, or was until this very key press or composition. */
+function hides(tr) {
+  const { parts, shut } = tr.startState.field(layer), kept = parts.length ? parts : (shut.held && tr.isUserEvent('input.type.compose')) || tr.annotation(Transaction.time) - shut.time < PAUSE ? shut.parts : [];
+  let touched = false; if (kept.length) tr.changes.iterChangedRanges((from, to) => { if (kept.some(part => from < part.to && to > part.from)) touched = true; }); return touched;
+}
 /** Text that cannot be seen must not be deleted by a key: it is unfolded instead. A jump into it unfolds it too. */
 export const guard = EditorState.transactionFilter.of(tr => {
-  const { parts, shut } = tr.startState.field(layer), kept = parts.length ? parts : tr.annotation(Transaction.time) - shut.time < PAUSE ? shut.parts : []; if (!kept.length) return tr;
-  if (tr.docChanged && !tr.annotation(origin)) {
-    let touched = false; tr.changes.iterChangedRanges((from, to) => { if (kept.some(part => from < part.to && to > part.from)) touched = true; });
-    if (touched) return { effects: unfold.of(true) }; // `true`: a key was stopped.
-  }
+  const { parts } = tr.startState.field(layer);
+  if (tr.docChanged && !tr.annotation(origin) && hides(tr)) return { effects: unfold.of({ held: tr.isUserEvent('input.type.compose') }) }; // With a value: a key was stopped.
   const at = parts.length && tr.selection?.main; if (!at) return tr;
   const now = tr.docChanged ? moved(parts, tr.changes) : parts;
   return now.some(part => [at.from, at.to].some(end => end > part.from && end < part.to)) ? [tr, { effects: unfold.of(null) }] : tr;
 });
+
+/** Undo and redo pass by every filter, so they ask here first. */
+export const careful = command => view => {
+  let next = null; command({ state: view.state, dispatch: tr => { next = tr; } }); if (!next) return false;
+  if (hides(next)) view.dispatch({ effects: unfold.of({ held: false }) }); else view.dispatch(next); return true;
+};
+const carefulUndo = careful(undo), carefulRedo = careful(redo);
+const openFirst = [
+  Prec.highest(keymap.of([{ key: 'Mod-z', run: carefulUndo, preventDefault: true }, { key: 'Mod-y', mac: 'Mod-Shift-z', run: carefulRedo, preventDefault: true }, { linux: 'Ctrl-Shift-z', run: carefulRedo, preventDefault: true }])),
+  // From the menu, and what is left of a composition that was stopped.
+  Prec.highest(EditorView.domEventHandlers({
+    beforeinput(event, view) { const command = { historyUndo: carefulUndo, historyRedo: carefulRedo }[event.inputType]; if (!command) return false; event.preventDefault(); command(view); return true; },
+    compositionstart(_event, view) { if (view.state.field(layer).shut.held) view.dispatch({ effects: released.of(null) }); },
+    compositionend(_event, view) { if (view.state.field(layer).shut.held) view.dispatch({ effects: released.of(null) }); },
+  })),
+];
 
 /**
  * `suggest(query)` returns titles for `[[`; `onChange(text, marks)` runs for every change of text or origin
@@ -109,7 +128,7 @@ export function createEditor(parent, { onChange, onOpenLink, suggest, onPaste, o
     };
   };
   const extensions = [
-    history(), drawSelection(), EditorView.lineWrapping, indentUnit.of('\t'), EditorState.tabSize.of(4), EditorState.allowMultipleSelections.of(true), korean,
+    history(), openFirst, drawSelection(), EditorView.lineWrapping, indentUnit.of('\t'), EditorState.tabSize.of(4), EditorState.allowMultipleSelections.of(true), korean,
     markdown({ base: markdownLanguage, addKeymap: true, extensions: wikiSyntax }), syntaxHighlighting(colors), closeBrackets(), highlightSelectionMatches(), search({ top: true }),
     autocompletion({ override: [linkSource], defaultKeymap: false, icons: false, interactionDelay: 0 }), placeholder(hint),
     // Suggestions that are not on the screen must not swallow the Escape that closes the note.

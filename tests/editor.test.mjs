@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { history, redo, undo } from '@codemirror/commands';
 import { markdownLanguage } from '@codemirror/lang-markdown';
 import { EditorState, Transaction } from '@codemirror/state';
-import { bodyStart, guard, layer, needsLine, setLayer, toggledTask, unfold, wikiSyntax } from '../editor.js';
+import { bodyStart, careful, guard, layer, needsLine, released, setLayer, toggledTask, unfold, wikiSyntax } from '../editor.js';
 import { marks, origin } from '../authorship/extension.js';
 
 test('할 일 전환: 일반 줄, 목록, 인용 안, 완료 상태', () => {
@@ -36,4 +37,18 @@ test('접힌 글은 입력으로 지워지지 않고 먼저 펼쳐진다', () =>
   assert.equal(parts(folded.update({ selection: { anchor: from + 2 } }).state).length, 0, 'a jump into it opens it'); assert.equal(parts(folded.update({ selection: { anchor: 0, head: doc.length } }).state).length, 1);
   const outside = folded.update({ changes: { from: 0, to: 1, insert: '밖' }, annotations: origin.of({ kind: 'external' }) }).state; assert.equal(outside.sliceDoc(parts(outside)[0].from, parts(outside)[0].to), '접힌AI글');
   assert.equal(folded.update({ changes: { from, to }, annotations: origin.of({ kind: 'external' }) }).state.doc.length, doc.length - 5, 'another program may delete it');
+});
+
+test('undo and redo open folded text first, and only then take it out', () => {
+  let state = EditorState.create({ doc: '내 글 ', extensions: [marks, history(), layer, guard] }); const go = tr => { state = tr.state; }, run = command => careful(command)({ get state() { return state; }, dispatch(...specs) { go(specs[0].state ? specs[0] : state.update(...specs)); } });
+  go(state.update({ changes: { from: 4, insert: '붙여넣은 AI 글' } })); const full = state.doc.toString(); go(state.update({ effects: setLayer.of({ parts: [{ from: 4, to: full.length }], pieces: [] }) }));
+  assert.equal(run(undo), true); assert.equal(state.doc.toString(), full); assert.deepEqual(state.field(layer).parts, []); run(undo); assert.equal(state.doc.toString(), full, 'the key is still held'); go(state.update({ effects: setLayer.of({ parts: [], pieces: [] }) })); go(state.update({ effects: unfold.of(null) })); run(undo); assert.equal(state.doc.toString(), '내 글 ');
+  run(redo); assert.equal(state.doc.toString(), full); assert.equal(run(redo), false);
+});
+test('the rest of a composition that was stopped does not replace the text either, however slow it is', () => {
+  const doc = '내 글 접힌AI글 끝', time = value => Transaction.time.of(value), compose = (state, insert, at) => state.update({ changes: { from: 0, to: doc.length, insert }, userEvent: 'input.type.compose', annotations: time(at) }).state;
+  let state = EditorState.create({ doc, extensions: [marks, layer, guard] }).update({ effects: setLayer.of({ parts: [{ from: 4, to: 9 }], pieces: [] }) }).state;
+  state = compose(state, 'ㅎ', 1000); assert.deepEqual(state.field(layer).parts, []); for (const at of [2300, 9000, 30000]) { state = compose(state, '하', at); assert.equal(state.doc.toString(), doc, String(at)); }
+  state = state.update({ effects: released.of(null), annotations: time(31000) }).state; assert.equal(compose(state, '한', 31500).doc.toString(), doc, 'the last letter arrives after its end'); assert.equal(compose(state, '새', 33000).doc.toString(), '새', 'later the person has seen the text');
+  assert.equal(state.update({ changes: { from: 0, to: 1, insert: '우리' }, userEvent: 'input.type', annotations: time(31100) }).state.doc.toString(), '우리' + doc.slice(1));
 });

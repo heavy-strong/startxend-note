@@ -38,3 +38,7 @@ test('checkbox and heading line numbers count properties and nesting', () => {
   assert.deepEqual([...html.matchAll(/data-task="(\d+)"/g)].map(m => lines[m[1]].trim()), ['- [ ] 하나', '- [x] 둘']);
 });
 test('code is shown as written', () => has('```\n<b>[[x]]</b>\n```', '&lt;b&gt;[[x]]&lt;/b&gt;'));
+test('without embeds another note is only a link, whatever it says', () => {
+  const lookup = () => ({ content: '확인하지 않은 AI 글', marks: null }); assert.ok(markdown('![[나]]', { lookup }).includes('확인하지'));
+  for (const text of ['![[나]]', '- ![[나|이름]]', '> ![[나]]', '| 가 |\n| --- |\n| ![[나]] |']) { const html = markdown(text, { lookup, embeds: false }); assert.ok(!html.includes('확인하지'), html); assert.ok(html.includes('data-link="나"'), html); }
+});

@@ -1,25 +1,10 @@
 // Where the text of an agent goes in a note, and how the note says so itself. Pure functions.
 import { declared, each, fill, kindOf, KINDS, originOf, propertyChange, propertyFor, splice, UNKNOWN } from '../authorship/core.js';
-import { canAdd, frontmatter, info, maskCode, norm } from '../notes.js';
+import { canAdd, frontmatter, info, norm, openAfter, unclosed } from '../notes.js';
 
 export class Refused extends Error { constructor(code, message, more = {}) { super(message); this.code = code; this.more = more; } }
 
-/** For each line: which block that hides Markdown (code, comment, formula) is still open after it. */
-function openAfter(lines, skip = 0) {
-  let fence = '', other = '';
-  return lines.map((line, i) => {
-    if (i < skip) return '';
-    const mark = !other && line.match(/^ {0,3}(?:> ?)*(`{3,}|~{3,})(.*)$/);
-    if (fence) { if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = ''; return fence; }
-    if (mark && !mark[2].includes('`')) return fence = mark[1];
-    const text = line.trim();
-    if (other) { if (text.includes(other)) other = ''; return other; }
-    for (const [start, end] of [['%%', '%%'], ['$$', '$$'], ['<!--', '-->']]) if (text.startsWith(start) && !text.slice(start.length).includes(end)) other = end;
-    return other;
-  });
-}
-/** Also a comment that starts in the middle of a line. */
-export const unclosed = text => { const seen = maskCode(text.slice(frontmatter(text).length)); return openAfter(text.split('\n'), frontmatter(text).lines).at(-1) || (seen.split('%%').length % 2 ? '' : '%%') || (seen.lastIndexOf('<!--') > seen.lastIndexOf('-->') ? '-->' : ''); };
+export { unclosed };
 
 const lineStarts = text => { const starts = [0]; for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) starts.push(at + 1); return starts; };
 /** End of the last line with text among `lines[from…to)`, as an offset. */

@@ -2,7 +2,7 @@
 // Pure: no DOM, files or CodeMirror. Positions are UTF-16 units of the note, as in authorship/core.js.
 import { each, fill, kindOf, MINE, newId, originOf, paint, sentences, slice, splice, UNKNOWN } from './authorship/core.js';
 import { localDay } from './core.js';
-import { frontmatter, info } from './notes.js';
+import { frontmatter, info, unclosed } from './notes.js';
 import { reader } from './reading-marks.js';
 import { quickHash } from './shared/growth.js';
 
@@ -133,19 +133,21 @@ export const daysBetween = (from, to) => { const at = day => { const [y, m, d] =
 /** `3, 7, 21` from the settings, or null if that is not a growing list. */
 export function parseIntervals(text) { const list = String(text).split(/[\s,]+/).filter(Boolean).map(Number); return list.length && list.length <= 12 && list.every((days, i) => Number.isInteger(days) && days > 0 && days <= 3650 && (!i || days > list[i - 1])) ? list : null; }
 /** What was put up for recall in one note, with the day it is next asked. */
-export function recalls(entries, intervals = INTERVALS) {
+export function recalls(entries, intervals = INTERVALS, today = localDay()) {
+  const sane = addDays(today, 1); // A later day came from a clock that was wrong. One day can be another time zone.
   const stopped = new Set(entries.filter(item => item.type === 'stop').map(item => item.recall));
   return entries.filter(item => item.type === 'recall' && /^\d{4}-\d{2}-\d{2}$/.test(item.day) && !stopped.has(item.id)).map(item => {
     // Two programs may both have asked on one day; the later answer counts.
     const answers = [...new Map(entries.filter(one => one.type === 'answer' && one.recall === item.id && Object.hasOwn(RESULTS, one.result) && /^\d{4}-\d{2}-\d{2}$/.test(one.day)).map(one => [one.day, one])).values()];
     let step = 0, last = item.day;
-    for (const { result, day } of answers) { step = result === 'right' ? step + 1 : result === 'wrong' ? 0 : step; last = day; }
-    return { item, answers, last, due: addDays(last, intervals[Math.min(step, intervals.length - 1)]) };
+    for (const { result, day } of answers) { step = result === 'right' ? step + 1 : result === 'wrong' ? 0 : step; if (day <= sane) last = day; }
+    return { item, answers, last, due: last > sane ? today : addDays(last, intervals[Math.min(step, intervals.length - 1)]) };
   });
 }
+/** How many questions were answered on a day, also those that are not asked any more. */
+export const answeredOn = (entries, day) => new Set(entries.filter(item => item.type === 'answer' && item.day === day && Object.hasOwn(RESULTS, item.result)).map(item => item.recall)).size;
 /** Up to `most` questions a day, those that wait longest first. `list` holds `{ note, item, due, last, answers }`. */
-export function todays(list, day, most = PER_DAY) {
-  const done = list.filter(one => one.answers.at(-1)?.day === day).length;
+export function todays(list, day, most = PER_DAY, done = list.filter(one => one.answers.at(-1)?.day === day).length) {
   return list.filter(one => one.due <= day && one.answers.at(-1)?.day !== day).sort((a, b) => a.due < b.due ? -1 : a.due > b.due ? 1 : a.item.id < b.item.id ? -1 : 1).slice(0, Math.max(0, most - done));
 }
 const without = '*뺀 AI 글*';
@@ -184,9 +186,8 @@ export function insertion(note, type, id, { text, marks }, { subject, day, resul
   const about = [`**${subject.replace(/[*\n]/g, ' ').trim()}**`, day, RESULTS[result]].filter(Boolean).join(' · ') + '\n\n';
   const gap = position => position > front ? '\n\n' : position && content[position - 1] !== '\n' ? '\n' : '';
   let head = gap(at) + (section ? '' : `## ${HEADINGS[type]}\n\n`) + about, tail = at < content.length && content[at] !== '\n' ? '\n\n' : '';
-  // Below an unclosed code block the heading would be code, so the text goes to the top.
-  const reads = insert => sectionOf({ title: note.title, tags: note.tags, content: content.slice(0, at) + insert + content.slice(at) }, HEADINGS[type]);
-  if (!section && !reads(head)) { at = front; head = gap(at) + `## ${HEADINGS[type]}\n\n` + about; tail = '\n\n'; }
+  // In a comment or code that is still open nobody would see it, so the text goes to the top.
+  if (unclosed(content.slice(0, at))) { at = front; head = gap(at) + `## ${HEADINGS[type]}\n\n` + about; tail = '\n\n'; }
   const mark = MINE + ':' + id, runs = slice(marks.runs, start, start + own.length).map(([length, old]) => [length, old === MINE ? mark : old]);
   return { from: at, insert: head + own + tail, runs: [...fill(head.length, UNKNOWN), ...runs, ...fill(tail.length, UNKNOWN)], origins: { ...marks.origins, [id]: { kind: 'me', how: HOW[type], time } } };
 }
@@ -215,9 +216,16 @@ export function monthly(all, month) {
 }
 
 // ── Finding the note again ─────────────────────────────────────────────────
-/** Do these entries belong to this note? Used when the file name does not tell. */
-export function belongs(value, text, origins) {
-  if (value.seen?.print && value.seen.print === quickHash(text)) return true;
+/** Are these entries of this note, whatever its name? AI text or a passage does not tell: two notes may have the same. */
+export const belongs = (value, text, origins) => (/\S/.test(text) && value.seen?.print === quickHash(text)) || value.entries.some(item => Object.hasOwn(origins ?? {}, item.id));
+/** Has a file with the same name become another note? Only if no 12 letters in a row are left, and there was enough to tell. */
+export function isOther(old, now) {
+  const [a, b] = [old, now].map(text => text.slice(frontmatter(text).length).replace(/\s/g, '')), size = 12; if (a.length < 2 * size || !b) return false;
+  const known = new Set(); for (let i = 0; i + size <= a.length; i++) known.add(a.slice(i, i + size)); for (let i = 0; i + size <= b.length; i++) if (known.has(b.slice(i, i + size))) return false; return true;
+}
+/** Can these entries be of a note that has the same name? */
+export function mayBelong(value, text, origins) {
+  if (belongs(value, text, origins)) return true;
   const known = new Set(), prints = new Set(); for (const [id, origin] of Object.entries(origins ?? {})) { known.add(id); if (origin.kind === 'ai' && origin.text?.length >= FOLD_MIN) prints.add(keyOf(origin)); }
   return value.entries.some(item => known.has(item.id) || (Array.isArray(item.sources) && item.sources.some(one => known.has(one?.id) || prints.has(one?.key))) || (item.type === 'recall' && item.quote?.length >= FOLD_MIN && text.includes(item.quote)));
 }
