@@ -1,4 +1,5 @@
 import { diff3Merge, diffIndices } from 'node-diff3';
+import { frontmatter } from '../notes.js';
 
 const lines = text => text.split('\n');
 /** Shared start and end are cut off first: line diffs of long notes are slow otherwise. */
@@ -61,12 +62,7 @@ function mergeInside(base, ours, theirs) {
   }
   const merged = result.join('') + old.slice(at); return merged && !merged.endsWith('\n') ? null : merged.split('\n').slice(0, -1);
 }
-/**
- * Three-way merge by line, and inside a line where the two changes do not touch each other. Where both
- * sides changed the same place, `ours` stays in the result and `conflict` is true, so the caller must keep
- * `theirs` elsewhere.
- */
-export function merge3(base, ours, theirs) {
+function mergeLines(base, ours, theirs) {
   if (ours === theirs || base === theirs) return { text: ours, conflict: false };
   if (base === ours) return { text: theirs, conflict: false };
   const mine = lines(ours);
@@ -74,6 +70,29 @@ export function merge3(base, ours, theirs) {
   let conflict = false;
   const merged = diff3Merge(a, o, b, { excludeFalseConflicts: true }).flatMap(part => { if (part.ok) return part.ok; const both = mergeInside(part.conflict.o, part.conflict.a, part.conflict.b); if (both) return both; conflict = true; return part.conflict.a; });
   return { text: [...mine.slice(0, head), ...merged, ...mine.slice(mine.length - tail)].join('\n'), conflict };
+}
+
+/** Properties that Obsidian can still read: one block, and no name twice that was there once. */
+function readable(front, ...sources) {
+  const names = text => frontmatter(text).props.map(([key]) => key.toLowerCase()), twice = text => names(text).filter((name, i, all) => all.indexOf(name) !== i).length;
+  return frontmatter(front).length === front.length && twice(front) <= Math.max(...sources.map(twice));
+}
+/**
+ * Three-way merge by line, and inside a line where the two changes do not touch each other. Where both
+ * sides changed the same place, `ours` stays in the result and `conflict` is true, so the caller must keep
+ * `theirs` elsewhere.
+ */
+export function merge3(base, ours, theirs) {
+  const parts = [base, ours, theirs].map(text => { const { length } = frontmatter(text); return [text.slice(0, length), text.slice(length)]; }), fronts = parts.map(part => part[0]);
+  if (!fronts.some(Boolean)) return mergeLines(base, ours, theirs);
+  // Properties stand right above the first line, but they are no part of the text.
+  let front = fronts[0] || !fronts[1] || !fronts[2] || fronts[1] === fronts[2] ? mergeLines(...fronts) : mergeLines('---\n---\n', fronts[1], fronts[2]); const body = mergeLines(...parts.map(part => part[1]));
+  if (!readable(front.text, ...fronts)) front = { text: fronts[1], conflict: true };
+  if (front.text && body.text && !front.text.endsWith('\n')) front.text += '\n';
+  if (!front.conflict && !body.conflict) return { text: front.text + body.text, conflict: false };
+  // One side has no properties any more, or is in the middle of writing them.
+  if (fronts[0] && !(fronts[1] && fronts[2])) return mergeLines(base, ours, theirs);
+  return { text: front.text + body.text, conflict: true };
 }
 
 /** Minimal replacements that turn `from` into `to`, as `{ from, to, insert }` character ranges. */

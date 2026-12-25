@@ -41,3 +41,14 @@ test('random edits: the change list always rebuilds the new text, and no clean m
 });
 test('distance finds the version somebody started from', () => { const old = '가\n나\n다', saved = '가1\n나\n다'; assert.ok(distance(old, '가\n나\n다\n새') < distance(saved, '가\n나\n다\n새')); assert.ok(distance(saved, '가1\n나\n다\n새') < distance(old, '가1\n나\n다\n새')); });
 test('a 100,000 line note merges quickly', () => { const list = Array.from({ length: 100_000 }, (_, i) => i % 3 ? '줄 ' + i : ''); const a = [...list], b = [...list]; a[10] = 'A'; b[99_000] = 'B'; const start = performance.now(); assert.equal(merge3(list.join('\n'), a.join('\n'), b.join('\n')).conflict, false); assert.ok(performance.now() - start < 5000); });
+test('properties are merged apart from the text', () => {
+  const front = '---\nauthorship: mixed\n---\n', both = (base, ours, theirs, text) => { for (const [a, b] of [[ours, theirs], [theirs, ours]]) assert.deepEqual(merge3(base, a, b), { text, conflict: false }); };
+  both('첫 줄\n\n끝\n', front + '첫 줄\n\n끝\n\nAI\n', '첫 줄 더\n\n끝\n', front + '첫 줄 더\n\n끝\n\nAI\n');
+  assert.equal(merge3('첫 줄\n', front + '첫 줄 가\n', '첫 줄 나\n').conflict, true);
+  // Both made properties: one block, or a conflict. Never two blocks and never the same name twice.
+  assert.equal(merge3('첫 줄\n', '---\ntags: 가\n---\n첫 줄\n', front + '첫 줄\n').text, '---\ntags: 가\nauthorship: mixed\n---\n첫 줄\n');
+  assert.deepEqual(merge3('첫 줄\n', '---\na: 1\n---\n첫 줄\n', '---\na: 2\n---\n첫 줄 더\n'), { text: '---\na: 1\n---\n첫 줄 더\n', conflict: true });
+  assert.deepEqual(merge3('---\na: 1\n---\n글', '---\na: 1\nb: 1\n---\n글', '---\na: 1\nb: 2\n---\n글'), { text: '---\na: 1\nb: 1\n---\n글', conflict: true });
+  // No line break after the properties, and text put in below them.
+  both('---\na: 1\n---', '---\na: 1\nb: 2\n---', '---\na: 1\n---\n글', '---\na: 1\nb: 2\n---\n글'); both('---\na: 1\n---\n', '---\na: 1\n---', '---\na: 1\n---\n글', '---\na: 1\n---\n글');
+});
