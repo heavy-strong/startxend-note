@@ -7,7 +7,9 @@ import { buildIndex } from '../notes.js';
 import { leadsTo, linksOf } from '../links.js';
 import { files, openStore, sleep, tempFolder, until } from './helpers.mjs';
 
-const put = (root, name, text) => { fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true }); fs.writeFileSync(path.join(root, name), text); };
+let clock = 1.7e9;
+/** Each file has a time of its own, also on a disk that gives one time to all files of some milliseconds. */
+const put = (root, name, text) => { const file = path.join(root, name); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); fs.utimesSync(file, ++clock, clock); };
 const get = (root, name) => fs.readFileSync(path.join(root, name), 'utf8');
 const mv = (root, from, to) => { fs.mkdirSync(path.dirname(path.join(root, to)), { recursive: true }); fs.renameSync(path.join(root, from), path.join(root, to)); };
 const listed = root => fs.existsSync(path.join(root, '.folio/links.json'));
