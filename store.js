@@ -401,7 +401,7 @@ export class NoteStore {
         this.on.notice(`“${note.title}” 파일이 사라져서 다시 만들었습니다.`); this.on.list();
         return;
       }
-      record.links = []; record.recent.push({ text: record.base, at: this.now() });
+      note.created = result.created ?? note.created; record.links = []; record.recent.push({ text: record.base, at: this.now() });
       this.replaced(record); record.base = text; record.hash = result.hash; record.seq = result.seq ?? record.seq; record.stored = {};
       if (result.record) { this.absorbRecord(note, result.record); if (record.marks === marks) record.savedMarks = null; } else if (this.recordResult(note, result)) record.savedMarks = marks;
     }

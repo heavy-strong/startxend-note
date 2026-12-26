@@ -28,6 +28,7 @@ const DRAFT_LIFE = 5000; // docs/drafts.md
 const UNSAVED = '다른 앱에 저장하지 않은 글이 있는 노트입니다. 잠시 후 다시 시도해 주세요.';
 const OWN_TEMP = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(\.old)?$/;
 const gone = error => ['ENOENT', 'ENOTDIR'].includes(error.code);
+const madeAt = stat => Math.min(stat.birthtimeMs || stat.mtimeMs, stat.mtimeMs);
 const localDay = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 
 /**
@@ -284,7 +285,7 @@ export class FolderVault {
     const decoded = bytes && decodeFile(bytes);
     return {
       path: rel, title: titleOf(rel), folder: folderOf(rel), text: decoded?.text ?? '', hash: bytes ? hashOf(bytes) : FolderVault.stamp(stat),
-      created: Math.min(stat.birthtimeMs || stat.mtimeMs, stat.mtimeMs), updated: stat.mtimeMs,
+      created: madeAt(stat), updated: stat.mtimeMs,
       // Byte order mark and line ending, for the case that the file has to be written again.
       format: decoded ? (decoded.raw.startsWith('\ufeff') ? '\ufeff' : '') + (decoded.raw.match(/\r\n?/)?.[0] ?? '') : '',
       readonly: decoded ? '' : bytes ? 'UTF-8이 아닌 파일이라 내용을 표시하거나 바꾸지 않습니다.' : '20MB가 넘는 파일이라 열지 않습니다.',
@@ -383,10 +384,12 @@ export class FolderVault {
       fs.renameSync(temp, full);
     } finally { fs.rmSync(temp, { force: true }); }
     this.watchLateWrite(rel, old, before.hash);
-    if (this.links?.some(item => pathKey(item.path) === pathKey(rel))) this.linked(this.links.filter(item => pathKey(item.path) !== pathKey(rel)));
-    const stat = fs.statSync(full);
+    const stat = fs.statSync(full), created = madeAt(stat), here = path => pathKey(path) === pathKey(rel);
+    // Not every disk keeps the creation date. The list has to know the note by the new one then.
+    const goals = this.links?.flatMap(item => item.changes.map(({ goal }) => goal)).filter(goal => goal.created !== created && here(goal.path)) ?? []; for (const goal of goals) goal.created = created;
+    if (goals.length || this.links?.some(item => here(item.path))) this.linked(this.links.filter(item => !here(item.path)));
     const saved = this.remember(rel, { hash: hashOf(bytes) }, stat);
-    return { ...saved, updated: stat.mtimeMs, ...(record && this.saveRecord(rel, record)) };
+    return { ...saved, created, updated: stat.mtimeMs, ...(record && this.saveRecord(rel, record)) };
   }
   /** Write and sync a temporary file, keeping the creation date that other apps sort by. */
   fill(temp, bytes, created, modified = new Date()) {
