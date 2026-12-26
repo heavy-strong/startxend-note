@@ -50,7 +50,7 @@ for (const kept of [false, true]) {
   });
   test(name('a note whose file name is NFD follows into another folder'), async t => {
     const root = folder(t, { ['a/한글.md'.normalize('NFD')]: '[x](../x.md)', 'x.md': '', 'b/y.md': '', 'n.md': '[[a/한글]]\n', ['c/묶음.md'.normalize('NFD')]: '[[a/한글]]\n' }), journal = kept ? drafts() : null; await stop(t, root, [['한글', { folder: 'b/c' }]], { journal });
-    const app = await start(t, root, journal); assert.equal(get(root, 'n.md'), '[[b/c/한글]]\n'); assert.equal(get(root, 'c/묶음.md'), '[[b/c/한글]]\n'); assert.equal(get(root, 'b/c/한글.md'), '[x](../../x.md)'); assert.deepEqual(told(app), []);
+    const app = await start(t, root, journal); assert.equal(get(root, 'n.md'), '[[b/c/한글]]\n'); assert.equal(get(root, 'c/묶음.md'.normalize('NFD')), '[[b/c/한글]]\n'); assert.equal(get(root, 'b/c/한글.md'.normalize('NFD')), '[x](../../x.md)'); assert.deepEqual(told(app), []);
   });
   test(name('what could not be finished is told once, with the notes'), async t => {
     const root = folder(t, { 'A.md': '', 'n.md': '[[A]] [[A|a]] 글\n', '둘.md': '[m](A.md) 둘\n', '셋.md': '[[A]]\n', '넷.md': '[[A]]\n' }), journal = kept ? drafts() : null; await stop(t, root, [['A', { title: 'B' }]], { journal });
@@ -92,7 +92,9 @@ async function round(t, seed) {
   const known = new Map(); for (let i = 0; i < 5; i++) { const name = join(pick(places), pick(titles)); if (!known.has(name)) known.set(name, 't' + i); }
   const word = text => text.match(/#(\w+)#/)?.[1], read = () => { const notes = files(root).map(name => { const at = name.normalize('NFC'), slash = at.lastIndexOf('/'); return { path: at, folder: slash < 0 ? '' : at.slice(0, slash), title: at.slice(slash + 1, -3), tags: [], content: get(root, name) }; }); return { notes, index: buildIndex(notes) }; };
   const targets = [...known.keys()], address = (name, from) => { const plain = name.slice(0, -3); return random(3) ? `[[${random(2) ? plain : plain.split('/').at(-1)}]]` : `[글](${path.posix.relative(from, name)})`; };
-  for (const [name, id] of known) put(root, random(3) ? name : name.normalize('NFD'), `#${id}#\n${address(pick(targets), path.posix.dirname(name))}\n`);
+  // Where NFC and NFD are two names, as on Linux, two notes could get the same path as far as a link can say.
+  put(root, '가', ''); const alike = fs.existsSync(path.join(root, '가'.normalize('NFD'))); fs.rmSync(path.join(root, '가'));
+  for (const [name, id] of known) put(root, random(3) || !alike ? name : name.normalize('NFD'), `#${id}#\n${address(pick(targets), path.posix.dirname(name))}\n`);
   for (let i = 0; i < 5; i++) { const at = pick(places); put(root, join(at, '글' + i), `#n${i}#\n${address(pick(targets), at)} 가\n${address(pick(targets), at)} 나\n`); }
   /** By note and place in it: the note a link leads to. */
   const leads = () => { const { notes, index } = read(), all = new Map(); for (const note of notes) if (word(note.content)) linksOf(note).forEach((link, i) => all.set(word(note.content) + ':' + i, { to: word(leadsTo(index, link, note).note?.content ?? ''), note: note.title })); return all; };
