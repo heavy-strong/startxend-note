@@ -1,7 +1,9 @@
 // The `folio` command as an agent runs it: a process of its own on a real folder.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -246,6 +248,23 @@ test('있는 노트를 바꾸면 더할 때도 이전 버전을 남긴다. 자�
   const root = folder(t, { '가.md': '내 글\n' }), day = path.join(root, '.folio/history', TODAY); const first = ok(await write(root, ['append', '가'], '글 1')); assert.equal(get(root, first.json.previous), '내 글\n');
   const f = new Folder(root), before = get(root, '가.md'); for (let i = 0; i < 40; i++) f.files.keepVersion('가.md', f.files.read('가.md').hash, '추가 전', 20);
   const names = fs.readdirSync(day).filter(name => /^가 \(추가 전 .*\.md$/.test(name)); assert.equal(names.length, 20); assert.ok(fs.existsSync(path.join(root, first.json.previous))); assert.equal(fs.readdirSync(day).filter(name => /^가 \(추가 전 .*\.json$/.test(name)).length <= 20, true); assert.equal(get(root, '가.md'), before); await f.close();
+});
+test('이전 버전의 번호가 겹쳐도 명령이 실패하지 않고, 이미 있는 버전을 덮어쓰지 않는다', async t => {
+  // Every number begins with the same four digits, as when two commands happen to draw the same one.
+  const real = crypto.randomUUID, same = digits => { crypto.randomUUID = () => digits + real().slice(4); syncBuiltinESMExports(); }; t.after(() => { crypto.randomUUID = real; syncBuiltinESMExports(); });
+  const root = folder(t, { '가.md': '내 글\n' }), day = path.join(root, '.folio/history', TODAY), f = new Folder(root), who = f.who({ agent: 'claude' }), kept = []; same('fffe');
+  for (let i = 0; i < 4; i++) { const before = get(root, '가.md'), done = await f.commit('가.md', note => addText(note, append(note, `글 ${i}`, null, who), who), { version: '추가 전' }); kept.push([done.kept, before]); }
+  assert.deepEqual(kept.map(([file]) => path.basename(file)), ['fffe', 'ffff', '0000', '0001'].map(number => `가 (추가 전 ${number}).md`)); for (const [file, before] of kept) assert.equal(get(root, file), before);
+  // The record beside each version belongs to that version.
+  for (const [file, before] of kept.slice(1)) assert.equal(JSON.parse(get(root, file.replace(/\.md$/, '.json'))).text, before);
+  // Somebody else's file with that name stays, too.
+  fs.writeFileSync(path.join(day, '가 (교체 전 abcd).md'), '남의 파일'); same('abcd'); const other = f.files.keepVersion('가.md', f.files.read('가.md').hash, '교체 전');
+  assert.equal(path.basename(other), '가 (교체 전 abce).md'); assert.equal(get(root, path.relative(root, path.join(day, '가 (교체 전 abcd).md'))), '남의 파일'); assert.deepEqual(f.warnings, []); await f.close();
+});
+test('그날의 첫 버전을 다른 프로그램이 같은 순간에 남겨도 오류로 알리지 않고 덮어쓰지 않는다', async t => {
+  const root = folder(t, { '가.md': '내 글\n' }), f = new Folder(root), { ownFolder } = f.files; let once = true;
+  f.files.ownFolder = function (...parts) { const dir = ownFolder.apply(this, parts); if (once && parts[0] === 'history') { once = false; fs.writeFileSync(path.join(dir, '가.md'), '먼저'); } return dir; };
+  f.files.keepHistory('가.md', Buffer.from('내 글\n')); assert.equal(once, false); assert.equal(get(root, `.folio/history/${TODAY}/가.md`), '먼저'); assert.deepEqual(f.warnings, []); await f.close();
 });
 test('덮어쓰인 글과 비슷한 글을 다른 에이전트가 더해도 내 글이 남았다고 하지 않는다', async t => {
   const root = folder(t, { '가.md': '첫 줄\n\n끝\n' }), file = path.join(root, '가.md'), run = write(root, ['append', '가'], '에이전트 글 3번'); assert.ok(await until(() => get(root, '가.md').includes('3번')));
