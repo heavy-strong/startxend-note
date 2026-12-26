@@ -44,12 +44,18 @@ function units(text) {
   for (const { index, 0: part } of text.matchAll(UNIT)) { const last = found.at(-1); if (last?.to === index) last.to += part.length; else found.push({ from: index, to: index + part.length }); }
   return found;
 }
-/** Do both changes make something else of the same word? Then their sum is a word that nobody wrote. */
-function sameUnit(list, x, y) {
+/**
+ * Do two different changes make something else of the same word? Then their sum is a word that nobody wrote.
+ * Words and changes stand in order and do not overlap, so one walk through the text finds those that meet.
+ */
+function sameUnit(list, ours, theirs) {
   const alters = ({ from, to, insert }, unit) => from === to
     ? insert !== '' && ((from > unit.from && from < unit.to) || (from === unit.to && /^\S/.test(insert)) || (from === unit.from && /\S$/.test(insert)))
     : (from < unit.to && to > unit.from) || (from === unit.to && /^\S/.test(insert)) || (to === unit.from && /\S$/.test(insert));
-  return list.some(unit => alters(x, unit) && alters(y, unit));
+  const same = (x, y) => x.from === y.from && x.to === y.to && x.insert === y.insert;
+  const walk = changes => { let first = 0; return unit => { while (first < changes.length && changes[first].to < unit.from) first++; const found = []; for (let i = first; i < changes.length && changes[i].from <= unit.to; i++) if (alters(changes[i], unit)) found.push(changes[i]); return found; }; };
+  const mine = walk(ours), other = walk(theirs);
+  return list.some(unit => { const x = mine(unit), y = other(unit); return x.some(one => y.some(two => !same(one, two))); });
 }
 /** Lines that both sides changed: put both changes in if they are at different places, or null. */
 function mergeInside(base, ours, theirs) {
@@ -64,8 +70,7 @@ function mergeInside(base, ours, theirs) {
     if (cuts(x) && cuts(y)) return x.to === y.from || y.to === x.from;
     const [piece, cut] = cuts(x) ? [y, x] : [x, y]; return piece.from === cut.to ? !after(cut, piece) : piece.from === cut.from && !before(piece, cut);
   };
-  const words = units(old), same = (x, y) => x.from === y.from && x.to === y.to && x.insert === y.insert;
-  if (a.some(x => b.some(y => !same(x, y) && sameUnit(words, x, y)))) return null;
+  if (sameUnit(units(old), a, b)) return null;
   while (i < a.length || j < b.length) {
     const x = a[i], y = b[j]; if (loose(x, y)) return null;
     if (!y || (x && x.to <= y.from && x.from < y.from)) { put(x); i++; continue; }

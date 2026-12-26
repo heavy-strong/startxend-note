@@ -69,3 +69,8 @@ test('properties are merged by name, in any order', () => {
   for (const [ours, theirs] of [['a: 2\n', 'a: 3\n'], ['b: 1\n', 'a: 2\nb: 1\n']]) assert.equal(merge3(front('a: 1\nb: 1\n'), front(ours), front(theirs)).conflict, true);
   assert.deepEqual(merge3(front('{a: 1}\n'), front('{a: 2}\n'), front('{a: 1, b: 1}\n')).conflict, true); both(front('a: 1\n'), front('a: 1\n').replace('글', '글 더'), front(''), front('').replace('글', '글 더'));
 });
+test('a note of 1,000 lines in which both sides changed neighbouring lines everywhere merges quickly', () => {
+  const list = Array.from({ length: 1000 }, (_, i) => `- 줄 ${i} 낱말 몇 개가 있는 보통 길이의 글입니다`), ours = list.map((line, i) => i % 3 ? line + ' 가' : line), theirs = list.map((line, i) => (i + 1) % 3 ? line.replace('- ', '- [ ] ') : line);
+  const start = performance.now(), { text, conflict } = merge3(list.join('\n'), ours.join('\n'), theirs.join('\n')), took = performance.now() - start;
+  assert.equal(conflict, false); assert.equal(text, list.map((line, i) => ((i + 1) % 3 ? line.replace('- ', '- [ ] ') : line) + (i % 3 ? ' 가' : '')).join('\n')); assert.ok(took < 1500, `${took.toFixed(0)} ms`);
+});

@@ -130,6 +130,8 @@ export function withoutLater({ text, marks }, known) {
   const later = new Set(Object.keys(marks.origins).filter(id => marks.origins[id].how === 'command' && !known.origins[id])); if (!later.size) return text;
   const theirs = text.split(''); each(marks.runs, 0, text.length, (from, to, mark) => { if (later.has(originOf(mark))) for (let i = from; i < to; i++) if (theirs[i] !== '\n') theirs[i] = ''; }); return theirs.join('');
 }
+/** The command may have added properties. They say nothing about whose text is there. */
+const inner = text => text.slice(frontmatter(text).length);
 /**
  * What happened to the text of the command since it was written? `lost`: another program put back the text from
  * before, with something of its own. `undone`: exactly the text from before is there again, so somebody took it back.
@@ -142,7 +144,7 @@ export function fate(before, written, now, body, passage) {
   if (changed.length * news.length > 400) return 'unsure'; // Not a word or two: the whole note is another one.
   if (passage) {
     if (count(written, passage) < count(before, passage) ? count(now, passage) >= count(before, passage) : more(old, ours).every(line => (there.get(line) ?? 0) >= old.get(line))) return 'lost';
-    const other = more(there, ours); return more(ours, there).filter(line => !other.some(own => alike(own, line))).length * 2 > ours.size || distance(now, written) >= distance(now, before) ? 'unsure' : 'kept'; // An edit of the new text; not of the old one, and not another note.
+    const other = more(there, ours); return more(ours, there).filter(line => !other.some(own => alike(own, line))).length * 2 > ours.size || distance(inner(now), inner(written)) >= distance(inner(now), inner(before)) ? 'unsure' : 'kept'; // An edit of the new text; not of the old one, and not another note.
   }
   const added = news.filter(line => !changed.some(was => alike(was, line))), missing = changed.filter(was => !news.some(line => alike(was, line)));
   if (!fresh.length || fresh.some(line => (there.get(line) ?? 0) > (old.get(line) ?? 0)) || added.some(line => fresh.some(own => alike(own, line)))) return 'kept';
