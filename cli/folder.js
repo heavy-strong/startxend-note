@@ -1,0 +1,210 @@
+// One folder that Folio already uses, for a command that runs for a moment next to Folio, Obsidian and other agents.
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { absorbed, declared, follow, fromRecord, newId, overlay, toRecord } from '../authorship/core.js';
+import { FolderVault, textHash } from '../desktop/folder-vault.mjs';
+import { claimsHuman } from '../notes.js';
+import { merge3 } from '../shared/merge.js';
+import { invalidTitle, isHidden, pathKey, safeName } from '../shared/names.js';
+import { fate, put, Refused, withoutLater } from './text.js';
+
+const number = (name, fallback) => { const value = Number(process.env[name]); return Number.isFinite(value) && value > 0 ? value : fallback; }; // For the tests.
+const PATIENCE = number('FOLIO_WAIT_MS', 8000);   // How long another program may take to save its text.
+const SETTLE = number('FOLIO_SETTLE_MS', 3000);   // Obsidian saves up to 2 s after the first letter, and may not look at the file again.
+const LOCK_LIFE = 60_000, REPAIRS = 5, EMPTY_WAIT = 2500, VERSIONS = 20;
+export const ADDED = '추가 전', REPLACED = '교체 전';
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const OTHER = '.folio가 없는 폴더에서는 folio 명령을 쓰지 않습니다. 일반 Obsidian 보관함의 노트에는 [!ai] 콜아웃과 authorship 속성으로 표시하세요.';
+
+/** The folder given, or the nearest one above `cwd`. Never made, never guessed. */
+export function findRoot(given, cwd) {
+  const isDir = dir => { try { return fs.lstatSync(dir).isDirectory(); } catch { return false; } };
+  if (given !== undefined) { const root = path.resolve(cwd, given); if (!isDir(path.join(root, '.folio'))) throw new Refused('no-folder', `${given}: ${OTHER}`); return fs.realpathSync(root); }
+  for (let dir = fs.realpathSync(cwd); ; dir = path.dirname(dir)) {
+    if (isDir(path.join(dir, '.folio'))) return dir;
+    // Another vault inside a Folio folder is not a part of it.
+    if (isDir(path.join(dir, '.obsidian')) || path.dirname(dir) === dir) throw new Refused('no-folder', `${OTHER} 폴더를 직접 정하려면 --vault를 쓰세요.`);
+  }
+}
+
+export class Folder {
+  constructor(root) {
+    this.late = []; this.warnings = []; this.stopped = false; this.copy = null;
+    this.files = new FolderVault(root, { onChange: change => this.late.push(...change.late ?? []), onError: error => this.warnings.push(error.message) });
+    this.root = this.files.root; this.files.checkOwn();
+  }
+  /** `업무/회의`, `업무/회의.md` or a full path, as the name on the disk. Links are refused, wherever they lead. */
+  path(name) {
+    const outside = () => new Refused('no-folder', `${name || '(빈 경로)'}: 이 폴더 안의 노트 경로가 아닙니다.`);
+    let rel = name; if (path.isAbsolute(name)) { let dir = path.dirname(name); try { dir = fs.realpathSync(dir); } catch { /* refused below or made later */ } rel = path.relative(this.root, path.join(dir, path.basename(name))); }
+    rel = rel.split(path.sep).join('/'); if (!/\.md$/i.test(rel)) rel += '.md';
+    if (isHidden(rel) || rel.split('/').some(part => !part || part === '..')) throw outside();
+    const parts = []; let dir = this.root;
+    for (const part of rel.split('/')) {
+      let stat; try { stat = fs.lstatSync(path.join(dir, part), { throwIfNoEntry: false }); } catch (error) { if (error.code === 'ENAMETOOLONG') throw new Refused('usage', `${name}: 이름이 너무 깁니다.`); throw error; } if (stat?.isSymbolicLink()) throw new Refused('no-folder', `${name}: 바로가기를 거치는 경로는 쓰지 않습니다.`);
+      let real = part; if (stat) { const names = fs.readdirSync(dir); real = names.includes(part) ? part : names.find(item => pathKey(item) === pathKey(part)) ?? part; }
+      parts.push(real); dir = path.join(dir, real);
+    }
+    try { this.files.file(parts.join('/')); } catch { throw outside(); }
+    return parts.join('/');
+  }
+
+  // ── Reading ──────────────────────────────────────────────────────────────
+  marksFor(rel, text, stored) {
+    if (stored && stored.version > 1) throw new Refused('unreadable', `${rel}: 이 버전의 folio가 모르는 새 형식의 출처 기록이 있어서 쓰지 않습니다.`);
+    const recorded = stored && fromRecord(stored); let marks = recorded ? follow(recorded, stored.text, text) : declared(text, { first: !stored && claimsHuman(text) && this.files.firstSeen().has(textHash(text)) });
+    return recorded && marks !== recorded ? overlay(marks, declared(text, { property: false })) : marks;
+  }
+  /** The note as it is on the disk now. `claim` moves the record of a renamed note to its new name. */
+  load(rel, { claim = false } = {}) {
+    let file = null; const end = Date.now() + EMPTY_WAIT, record = () => { this.files.records.delete(rel); return this.files.newRecord(rel); };
+    for (;;) { // Another program may have emptied the file and be about to fill it.
+      file = this.files.read(rel); if (!file) throw new Refused('not-found', `${rel}: 노트가 없습니다.`);
+      if (file.readonly) throw new Refused('unreadable', `${rel}: ${file.readonly}`);
+      if (file.text || Date.now() > end || (Date.now() - file.updated > EMPTY_WAIT && !record()?.text)) break;
+      pause(50);
+    }
+    let stored = record();
+    if (!stored && !fs.existsSync(this.files.recordFile(rel))) { const orphans = claim ? this.files.orphanRecords() : this.orphans ??= this.files.orphanRecords(), name = orphans.get(textHash(file.text)); if (name) { if (claim) { this.files.adoptRecord(name, rel); stored = record(); } else stored = this.files.readJson(path.join(this.files.own, 'authorship', name))?.value; } }
+    return { rel, text: file.text, hash: file.hash, updated: file.updated, marks: this.marksFor(rel, file.text, stored), recorded: Boolean(stored) };
+  }
+  /** Every readable note, without its marks. */
+  async all() { const { files } = await this.files.list(); return (await this.files.readNotes(files)).filter(file => !file.readonly).sort((a, b) => a.path < b.path ? -1 : 1); }
+
+  // ── One command at a time ────────────────────────────────────────────────
+  /** Folio and Obsidian do not know this lock. It keeps commands apart, for the few milliseconds of a write. */
+  async lock(end) {
+    const file = path.join(this.files.own, 'lock'), id = randomUUID(), read = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+    for (;;) {
+      const temp = path.join(this.files.ownFolder('tmp'), randomUUID()); fs.writeFileSync(temp, JSON.stringify({ id, pid: process.pid, time: Date.now() }), { flag: 'wx', mode: 0o600 });
+      try { try { fs.linkSync(temp, file); } catch (error) { if (error.code === 'EEXIST') throw error; fs.writeFileSync(file, fs.readFileSync(temp), { flag: 'wx', mode: 0o600 }); } return () => { if (read()?.id === id) fs.rmSync(file, { force: true }); }; }
+      catch (error) { if (error.code !== 'EEXIST') throw error; } finally { fs.rmSync(temp, { force: true }); }
+      const held = read() ?? { time: fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? Date.now(), pid: process.pid }; if (!this.alive(held)) this.breakLock(file, held);
+      if (Date.now() > end) throw new Refused('busy', '다른 folio 명령이 이 폴더에 쓰고 있습니다. 잠시 후 다시 실행해 주세요. 쓰지 않았습니다.');
+      await sleep(15 + Math.random() * 25);
+    }
+  }
+  alive({ pid, time }) { if (Math.abs(Date.now() - time) > LOCK_LIFE) return false; try { process.kill(pid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; } }
+  /** Several may see the same dead lock. Whoever took a living one away by mistake puts it back. */
+  breakLock(file, dead) {
+    const aside = path.join(this.files.temp, randomUUID()); try { fs.renameSync(file, aside); } catch { return; }
+    try { if (JSON.parse(fs.readFileSync(aside, 'utf8')).id !== dead.id) fs.linkSync(aside, file); } catch { /* somebody holds it again */ } finally { fs.rmSync(aside, { force: true }); }
+  }
+  /** Runs `work` alone. `null` from it means that another program has unsaved text: try again until the time is up. */
+  async alone(work) {
+    const end = Date.now() + PATIENCE;
+    for (;;) {
+      const release = await this.lock(end); let done; try { done = await work(); } finally { release(); }
+      if (done) return done;
+      if (Date.now() > end || this.stopped) throw new Refused('busy', '다른 앱에 저장하지 않은 글이 있는 노트입니다. 그 글을 덮어쓰지 않으려고 쓰지 않았습니다. 잠시 후 다시 실행해 주세요.');
+      await sleep(100);
+    }
+  }
+  /** As the apps do: the list of notes marked human has to exist before the first record. */
+  async prepare() { if (this.files.isNew()) this.files.markFirst(await this.files.readNotes((await this.files.list()).files)); }
+
+  // ── Writing ──────────────────────────────────────────────────────────────
+  who({ agent, model }) { const now = new Date(), pad = value => String(value).padStart(2, '0'); return { id: newId(), agent, model, time: now.toISOString(), day: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}` }; }
+  /** Save text and record. The other side's record is taken in, as in the apps. */
+  settleRecord(rel, { text, marks }, result) {
+    for (let i = 0; i < 10; i++) {
+      if (result.recordFailed !== undefined || result.missing) return false;
+      if (!result.record) return true;
+      const found = absorbed(marks, text, result.record); if (found) marks = found.marks; if (found && !found.write) return true;
+      result = this.files.saveRecord(rel, toRecord(marks, text));
+    }
+    return false;
+  }
+  /** `change(note)` says what to do with the text that is there now, so it can be asked again after a conflict. */
+  async commit(rel, change, { version = '' } = {}) {
+    return this.alone(async () => {
+      await this.prepare();
+      for (let i = 0; i < 20; i++) {
+        const note = this.load(rel, { claim: true }), next = change(note); if (!next) return { note, text: note.text, marks: note.marks, same: true };
+        if (this.files.hasDraft(rel)) return null;
+        const kept = version && this.files.keepVersion(rel, note.hash, version, version === ADDED ? VERSIONS : 0);
+        const result = this.files.save(rel, next.text, note.hash, toRecord(next.marks, next.text));
+        if (result.busy) return null;
+        if (result.conflict) { pause(20); continue; }
+        if (result.missing) throw new Refused('not-found', `${rel}: 노트가 방금 사라졌습니다.`);
+        return { note, ...next, kept, file: this.inode(rel), recorded: this.settleRecord(rel, next, result) };
+      }
+      return null;
+    });
+  }
+  async add(rel, text, who) {
+    const cut = rel.lastIndexOf('/'), dir = cut < 0 ? '' : rel.slice(0, cut), title = rel.slice(cut + 1).replace(/\.md$/i, '');
+    if (rel.split('/').some((part, i, all) => invalidTitle(i === all.length - 1 ? title : part)) || safeName(title) !== title.normalize('NFC')) throw new Refused('usage', `${rel}: 이름에 쓸 수 없는 글자가 있거나 이름이 너무 깁니다.`);
+    return this.alone(async () => {
+      await this.prepare(); const taken = () => new Refused('exists', `${rel}: 같은 이름의 노트가 이미 있습니다. 쓰지 않았습니다. 그 노트에 더하려면 append를, 새 노트로 두려면 다른 이름을 쓰세요.`);
+      if (fs.existsSync(this.files.file(rel))) throw taken();
+      const next = put({ text: '', marks: { runs: [], origins: {} } }, { from: 0, to: 0, insert: text }, who);
+      const old = this.files.recordFile(rel); if (fs.existsSync(old)) fs.renameSync(old, old.replace(/\.json$/, ` ${randomUUID().slice(0, 8)}.json`)); // Of a note that has another name now.
+      try { const file = this.files.create(dir, title.normalize('NFC'), next.text, { record: toRecord(next.marks, next.text), exact: true }); return { note: { text: '' }, ...next, file: this.inode(rel), recorded: this.settleRecord(rel, next, file.recordFailed === undefined ? {} : file) }; }
+      catch (error) { if (error.code === 'EEXIST') throw taken(); throw error; }
+    });
+  }
+  /**
+   * Obsidian and Folio had time to save now. Text of ours that they wrote over goes in again, and text they
+   * wrote into the file we replaced goes into the note.
+   */
+  async keep(rel, first, change, body, passage) {
+    let last = first, repaired = 0, end = Date.now() + SETTLE, seen = '', gone = '';
+    const now = note => fate(last.note.text, last.text, withoutLater(note, last.marks), body, passage);
+    const again = result => { if (result.same) return; last = { ...last, ...result }; end = Date.now() + SETTLE; seen = ''; };
+    try {
+      for (;;) {
+        while (this.late.length) { const file = this.late.shift(), result = await this.takeLate(rel, last.note.text, file); again({ ...result, note: { text: file.text } }); }
+        if (this.stopped) { await this.files.close(); if (!this.late.length) break; continue; }
+        const stat = fs.statSync(this.files.file(rel), { throwIfNoEntry: false }), stamp = stat ? FolderVault.stamp(stat) : 'gone';
+        if (stamp !== seen) {
+          seen = stamp; if (!stat) throw new Refused('not-kept', `${rel}: 쓴 직후 노트가 옮겨지거나 지워졌습니다.`);
+          const there = this.load(rel); let state = stat.size ? now(there) : 'kept';
+          // Folio puts a new file in the place of the old one, with its record, and had read ours: there it is no accident.
+          // Another command does the same, but only adds to what it finds.
+          if (state === 'lost' && !gone && this.inode(rel) !== last.file && withoutLater(there, last.marks) === there.text) { await sleep(30); if (this.isRecorded(rel)) state = 'undone'; }
+          if (state === 'kept') gone = ''; else if (state !== 'lost') gone ||= state;
+          if (state === 'lost' && !gone) {
+            if (repaired === REPAIRS) throw new Refused('not-kept', `${rel}: 다른 앱이 계속 덮어써서 글이 노트에 남지 않았습니다.`);
+            repaired++; again(await this.commit(rel, note => now(note) === 'lost' ? change(note) : null)); continue;
+          }
+        }
+        if (Date.now() > end && !this.files.late.size) break;
+        await sleep(60);
+      }
+      const recorded = await this.alone(async () => {
+        const now = this.load(rel), back = gone && last.note.marks && now.text === last.note.text; if (back && this.isRecorded(rel)) return { ok: true };
+        const marks = back ? last.note.marks : follow(last.marks, last.text, now.text); if (!back) this.files.records.delete(rel);
+        return { ok: this.settleRecord(rel, { text: now.text, marks }, this.files.saveRecord(rel, toRecord(marks, now.text))) };
+      }).catch(error => { this.warnings.push(error.message); return { ok: last.recorded }; });
+      if (this.stopped) throw new Refused('not-kept', `${rel}: 쓰기는 했지만 도중에 멈춰서 글이 남았는지 확인하지 못했습니다. folio read로 확인하세요.`);
+      if (gone) throw new Refused('not-kept', gone === 'undone' ? `${rel}: 썼지만 누군가 바로 되돌렸습니다. 다시 쓰지 마세요.` : `${rel}: 썼지만 그 뒤에 노트가 바뀌어 글이 남지 않았습니다. 사람이 고쳤을 수 있으니 folio read로 확인하고, 묻지 않고 다시 쓰지 마세요.`);
+      return { repaired, recorded: recorded.ok, kept: first.kept };
+    } catch (error) {
+      if (error.code === 'not-kept') throw error; // Whatever happened, the text was written once: it must not look as if it was not.
+      throw new Refused('not-kept', `${rel}: 썼지만 글이 남았는지 확인하지 못했습니다. folio read로 확인하세요. ${error.message}`);
+    }
+  }
+  inode(rel) { return fs.statSync(this.files.file(rel), { throwIfNoEntry: false })?.ino; }
+  /** Has an app recorded the text that is in the file now? */
+  isRecorded(rel) { const file = this.files.read(rel); return Boolean(file) && this.files.readJson(this.files.recordFile(rel))?.value?.hash === textHash(file.text); }
+  /** Written into the replaced file, so its writer had not seen our text. */
+  async takeLate(rel, base, file) {
+    let copy = ''; const result = await this.commit(rel, note => {
+      const { text, conflict } = merge3(base, note.text, file.text); if (conflict) { copy = file.text; return null; }
+      return text === note.text ? null : { text, marks: overlay(follow(note.marks, note.text, text), declared(text, { property: false })) };
+    });
+    if (copy) {
+      const cut = rel.lastIndexOf('/'), now = new Date(), pad = value => String(value).padStart(2, '0'), title = `${rel.slice(cut + 1).replace(/\.md$/i, '')} (충돌 ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}${pad(now.getMinutes())})`;
+      const record = toRecord(follow(result.marks, result.text, copy), copy);
+      // One note for one command, with the newest text. Earlier ones stay in the history.
+      if (this.copy) { const { path: old, hash } = this.copy; if (this.files.keepVersion(old, hash, '충돌')) { const saved = this.files.save(old, copy, hash, record); if (saved.hash) this.copy.hash = saved.hash; } }
+      else { const made = this.copy = this.files.create(cut < 0 ? '' : rel.slice(0, cut), title, copy, { record }); this.warnings.push(`같은 줄이 다른 앱에서도 바뀌어 그 내용을 “${made.title}”에 따로 보관했습니다. 그 전의 내용은 .folio/history에 있습니다.`); }
+    }
+    return result;
+  }
+  stop() { this.stopped = true; }
+  close() { return this.files.close(); }
+}

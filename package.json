@@ -13,11 +13,13 @@
     "dev:desktop": "node scripts/dev-desktop.mjs",
     "build": "vite build",
     "build:obsidian": "vite build --config obsidian-plugin/vite.config.js",
+    "build:command": "vite build --config cli/vite.config.js",
+    "folio": "node cli/folio.js",
     "preview": "vite preview",
     "start": "npm run dev:desktop",
     "start:static": "npm run build && node server.mjs",
     "desktop": "npm run build && electron .",
-    "package:desktop": "npm run build && node scripts/package-desktop.mjs",
+    "package:desktop": "npm run build && npm run build:command && node scripts/package-desktop.mjs",
     "test": "node --test tests/*.test.mjs"
   },
   "devDependencies": {
