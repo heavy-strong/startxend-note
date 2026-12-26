@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { buildGraph } from '../graph.js';
 import { backlinks, isFile, leadsTo, linksOf, noteAddress, noteAt } from '../links.js';
 import { buildIndex, info, renameLinks } from '../notes.js';
 
@@ -42,4 +43,35 @@ test('Markdown links and links in properties are backlinks, and renaming still l
 });
 test('reading links is linear', () => {
   for (const text of ['['.repeat(40000), '[a]('.repeat(20000), '`'.repeat(40000) + '[[a]]', '$a '.repeat(20000), '<!-- '.repeat(20000), '[[a'.repeat(20000), '](a(('.repeat(10000), '$a$1'.repeat(10000), '`a ``b '.repeat(8000), '![](<'.repeat(10000), '> '.repeat(20000), '- '.repeat(20000), '[a](b "'.repeat(10000)]) { const start = performance.now(); linksOf({ content: text + '[[' }); linksOf({ content: `---\na: "${text}"\n---\n[[` }); assert.ok(performance.now() - start < 700, `${text.slice(0, 12)} ${Math.round(performance.now() - start)} ms`); }
+});
+const ODD = { '\\r\\n': '\r\n', '\\r': '\r', 'U+2028': '\u2028', 'U+2029': '\u2029', 'U+0085': '\u0085', VT: '\v', FF: '\f', NUL: '\0', BOM: '\ufeff', NBSP: '\u00a0' };
+/** Obsidian 1.16.2 reads these the same: only \n, \r\n and \r end a line, every other sign is a letter like any other. */
+test('unusual signs and line ends in every place', t => {
+  const told = t.mock.method(console, 'error', () => {}), paths = ['노트', '둘'];
+  for (const [name, c] of Object.entries(ODD)) {
+    const ends = c[0] === '\r', is = (text, found) => assert.deepEqual(goes(paths, text, '글'), found, `${name}: ${JSON.stringify(text)}`), both = ['노트', '둘'];
+    for (const text of [`글${c}글 [[노트]] [글](둘.md)`, `[[노트]]${c}\n[글](둘.md)${c}`, `${c}[[노트]] [글](둘.md)`, `- 글${c}[[노트]]\n- [글](둘.md)${c}`, `> 글${c}[[노트]]\n> [글](둘.md)${c}`, `| a${c} | b |\n| --- | --- |\n| [[노트]]${c} | [글](둘.md) |`, `# 글${c}[[노트]] [글](둘.md)${c}\n글`, `글${c}# [[노트]]${c}- [글](둘.md)`]) is(text, both);
+    is(`\`\`\`${c}\n[[노트]]${c}\n\`\`\`${c}\n[글](둘.md)`, ends ? ['둘'] : []); is(`---\n관련: "[[노트]]"${c}\n---\n[글](둘.md)`, ends ? both : ['둘']); is(`글\n${c}\n    [[노트]]\n\n[글](둘.md)`, ends ? ['둘'] : both); is(`글${c}${c}    [[노트]]${c}${c}[글](둘.md)`, ends ? ['둘'] : both); is(`글 \`a${c}[[노트]]${c}b\` [글](둘.md)`, ['둘']);
+  }
+  assert.equal(told.mock.callCount(), 0);
+});
+test('Windows line ends change nothing', () => { const text = '---\na: "[[가]]"\n---\n글 [[나]]\n\n- [글](다.md)\n```\n[[라]]\n```\n    [[마]]\n\n    [[바]]\n\n<div>\n[[사]]\n\n[글](\n아.md)\n'; assert.deepEqual(read(text), ['가', '나', '다.md', '아.md']); for (const end of ['\r\n', '\r']) { const other = text.replaceAll('\n', end); assert.deepEqual(read(other), read(text)); for (const { address, start, end: to } of linksOf({ content: other })) assert.equal(other.slice(start, to), address); } });
+test('120,000 random texts: never an error, and each address stands in the text', t => {
+  const told = t.mock.method(console, 'error', () => {}), pieces = ['[[가', '[[노트]]', '[글](나', '[글](<노트', '나.md)', '>)', '"[[가]]"', '[', ']', '[[', ']]', '(', ')', '](', '!', '<', '>', '<!--', '-->', '`', '```', '~~~', '$', '$$', '%%', '\\', '|', '#', '"', "'", ':', '-', '- ', '> ', '1. ', '---\n', 'a: ', '    ', '\t', ' ', '\n', '\n\n', '%20', '%ZZ', '%', '.md', '../', './', '/', '가', '나', '노트', '<div>', 'https:', '😀', '\ud83d', ...Object.values(ODD)]; let s = 4242; const r = n => (s = s * 16807 % 2147483647) % n;
+  const own = note('폴더/글'), index = buildIndex([note('가'), note('폴더/나'), note('노트'), own]), start = performance.now(); let found = 0;
+  for (let i = 0; i < 120000; i++) {
+    const content = (r(6) ? '' : '---\n') + Array.from({ length: 1 + r(18) }, () => pieces[r(pieces.length)]).join('');
+    for (const link of linksOf({ content })) {
+      const stands = content.slice(link.start, link.end), inside = link.how === 'markdown' && stands[0] === '<' ? stands.slice(1, -1) : stands; found++; leadsTo(index, link, own);
+      if (inside.replace(/\\([!-/:-@[-`{-~])/g, '$1') !== link.address && inside.replace(/\\$/, '') !== link.address || !(link.from < link.start && link.end < link.to && link.to <= content.length)) assert.fail(JSON.stringify([content, link]));
+    }
+    if (i % 4 === 0) info({ title: '글', content, tags: [] });
+  }
+  assert.equal(told.mock.callCount(), 0, String(told.mock.calls[0]?.arguments)); assert.ok(found > 3000, String(found)); assert.ok(performance.now() - start < 30000);
+});
+test('a note that cannot be read is shown without links and takes nothing away from the others', t => {
+  const told = t.mock.method(console, 'error', () => {}), odd = note('이상한 글', '비밀 [[나]]'), from = note('가', '[[나]] [[이상한 글]]'), to = note('나'); let broken = 0;
+  Object.defineProperty(odd, 'content', { get: () => ({ length: 3, includes: () => true, toLowerCase: () => '', replace() { broken++; throw new TypeError('비밀'); }, match() { broken++; throw new TypeError('비밀'); } }) });
+  const notes = [odd, from, to], index = buildIndex(notes), graph = buildGraph(notes, index); assert.deepEqual(graph.nodes.map(node => node.title), ['이상한 글', '가', '나']); assert.deepEqual(graph.links.map(pair => [...pair].sort()), [[1, 2], [0, 1]]); assert.deepEqual(backlinks(index, notes, to), [from]);
+  assert.ok(broken > 1 && told.mock.callCount() > 1); for (const call of told.mock.calls) assert.doesNotMatch(call.arguments.join(' '), /비밀/);
 });

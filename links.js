@@ -3,7 +3,9 @@
 // Pure functions. Renaming does not use this list; it has its own in notes.js.
 import { frontmatter, info, norm, resolve } from './notes.js';
 
-const WIKI = /\[\[([^\[\]|\n]+)(\|[^\[\]\n]*)?\]\]/y;
+const WIKI = /\[\[([^\[\]|\n\u2028\u2029]+)(\|[^\[\]\n\u2028\u2029]*)?\]\]/y;
+/** Same length, with one kind of line end. Nothing else ends a line: U+2028, a form feed or NUL is a sign like any other, so below `.` needs the flag `s` and `\s` is not used for the shape of a line. */
+const flat = text => text.replace(/\r\n/g, ' \n').replaceAll('\r', '\n');
 const FILE = /\.(?:png|jpe?g|jfif|gif|svg|webp|bmp|avif|hei[cf]|tiff?|ico|psd|pdf|mp[34]|m4[av]|wav|webm|og[agv]|3gp|flac|mov|mkv|avi|opus|aac|docx?|xlsx?|pptx?|hwpx?|od[tsp]|rtf|txt|[ct]sv|json|xml|ya?ml|html?|css|zip|7z|rar|tar|gz|dmg|epub|canvas|excalidraw|base)$/i;
 /** Does the name say that this is a picture or another file, not a note? `Node.js` and `v1.2` are names of notes. */
 export const isFile = name => FILE.test(name.trim());
@@ -36,21 +38,22 @@ function parts(text, begin) {
   const found = []; let open = -1, fence = null, html = '', item = 0, before = true; // `before`: is a block over, so that four spaces mean code?
   const close = at => { if (open >= 0) found.push([open, at]); open = -1; };
   for (let at = begin, next; at < text.length; at = next) {
-    next = text.indexOf('\n', at) + 1 || text.length; const line = text.slice(at, next).replace(/\n$/, ''), quote = line.match(/^(?: {0,3}> ?)*/)[0], rest = line.slice(quote.length), spaces = rest.match(/^[ \t]*/)[0].replaceAll('\t', '    ').length, empty = !rest.trim();
+    next = text.indexOf('\n', at) + 1 || text.length; const line = text.slice(at, next).replace(/\n$/, ''), quote = line.match(/^(?: {0,3}> ?)*/)[0], rest = line.slice(quote.length), spaces = rest.match(/^[ \t]*/)[0].replaceAll('\t', '    ').length, empty = !/[^ \t]/.test(rest);
     if (fence) {
       if (fence.quote && !quote || !empty && spaces < fence.item) fence = null;
-      else { const mark = rest.match(/^\s*(`{3,}|~{3,})\s*$/); if (mark && mark[1][0] === fence.mark[0] && mark[1].length >= fence.mark.length) fence = null; before = true; continue; }
+      else { const mark = rest.match(/^[ \t]*(`{3,}|~{3,})[ \t]*$/); if (mark && mark[1][0] === fence.mark[0] && mark[1].length >= fence.mark.length) fence = null; before = true; continue; }
     }
     if (html) { if (html === '\n' ? empty : line.includes(html)) html = ''; before = true; continue; }
     if (empty) { close(at); before = true; continue; }
     if (before && spaces < item) item = 0;
     if (before && spaces >= item + 4) continue;
-    const mark = rest.match(/^\s*((?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(.*)$/), body = mark[2], start = body.match(/^(`{3,}(?=[^`]*$)|~{3,})/);
+    const mark = rest.match(/^[ \t]*((?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(.*)$/s), body = mark[2], start = body.match(/^(`{3,}(?=[^`]*$)|~{3,})/);
     if (mark[1]) { close(at); item = spaces + mark[1].length; }
+    else if (spaces < item && /^(?:[`~<]|#{1,6}(?:[ \t]|$))/.test(body)) item = 0; // These end a list, other lines may go on with it.
     if (start) { close(at); fence = { mark: start[1], quote, item: mark[1] ? item : Math.min(item, spaces) }; continue; }
     if (body.startsWith('<!--')) { close(at); if (!body.includes('-->')) html = '-->'; before = true; continue; }
-    if (/^<\/?(?:address|article|aside|blockquote|body|center|details|dialog|div|dl|dt|dd|fieldset|figure|figcaption|footer|form|h[1-6]|header|hr|html|iframe|li|main|nav|ol|p|section|summary|table|tbody|td|tfoot|th|thead|tr|ul|script|style|pre|textarea)(?=[\s/>]|$)/i.test(body) || open < 0 && /^<\/?[a-z][^<>]*>\s*$/i.test(body)) { close(at); html = '\n'; continue; }
-    if (/^#{1,6}(?:\s|$)/.test(body)) { close(at); found.push([at, next]); before = true; continue; }
+    if (/^<\/?(?:address|article|aside|blockquote|body|center|details|dialog|div|dl|dt|dd|fieldset|figure|figcaption|footer|form|h[1-6]|header|hr|html|iframe|li|main|nav|ol|p|section|summary|table|tbody|td|tfoot|th|thead|tr|ul|script|style|pre|textarea)(?=[ \t/>]|$)/i.test(body) || open < 0 && /^<\/?[a-z][^<>]*>[ \t]*$/i.test(body)) { close(at); html = '\n'; continue; }
+    if (/^#{1,6}(?:[ \t]|$)/.test(body)) { close(at); found.push([at, next]); before = true; continue; }
     if (open < 0) open = at; before = false;
   }
   close(text.length); return found;
@@ -89,7 +92,7 @@ function linksIn(text, begin) {
 function linksInProperties(head) {
   const found = []; let at = 0;
   for (const line of head.split('\n')) {
-    if (!/^\s*#/.test(line)) for (const value of line.matchAll(/(?<=(?:^\s*|:\s+|-\s+|\[\s*|,\s*))(["'])(\[.*?[\])])\1(?=\s*(?:[,\]]|$|#))/g)) {
+    if (!/^[ \t]*#/.test(line)) for (const value of line.matchAll(/(?<=(?:^[ \t]*|:[ \t]+|-[ \t]+|\[[ \t]*|,[ \t]*))(["'])(\[.*?[\])])\1(?=[ \t]*(?:[,\]]|$|#))/gs)) {
       const links = linksIn(value[2], 0), link = links.length === 1 && links[0], whole = link && (link.how === 'wiki' ? link.start === 2 && value[2].indexOf(']]') === value[2].length - 2 : value[2].endsWith(')'));
       if (whole) { const by = at + value.index + 1; found.push({ ...link, start: by + link.start, end: by + link.end, from: by + link.from, to: by + link.to }); }
     }
@@ -103,7 +106,9 @@ const cache = new WeakMap(), none = [];
 export function linksOf(note) {
   const { content } = note, known = cache.get(note); if (known?.content === content) return known.links;
   let links = none;
-  if (content.includes('[[') || content.includes('](')) { const { length } = frontmatter(content); links = [...linksInProperties(content.slice(0, length)), ...linksIn(content, length)]; }
+  if (content.includes('[[') || content.includes('](')) try { const text = flat(content), { length } = frontmatter(text); links = [...linksInProperties(text.slice(0, length)), ...linksIn(text, length)]; } catch (error) {
+    links = none; console.error('링크를 읽지 못한 노트', note.path, error.name); // One odd note must not take the graph or the backlinks of all others away. Its text stays out of the log.
+  }
   cache.set(note, { content, links }); return links;
 }
 

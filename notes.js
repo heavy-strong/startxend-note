@@ -37,7 +37,7 @@ const blank = text => text.replace(/[^\n]/g, ' ');
 export function maskCode(content) {
   let fence = null;
   const lines = content.split('\n').map(line => {
-    const mark = line.match(/^ {0,3}(?:> ?)*(`{3,}|~{3,})(.*)$/);
+    const mark = line.match(/^ {0,3}(?:> ?)*(`{3,}|~{3,})(.*)$/s);
     if (fence) {
       if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = null;
       return blank(line);
@@ -53,7 +53,7 @@ export function openAfter(lines, skip = 0) {
   let fence = '', other = '';
   return lines.map((line, i) => {
     if (i < skip) return '';
-    const mark = !other && line.match(/^ {0,3}(?:> ?)*(`{3,}|~{3,})(.*)$/);
+    const mark = !other && line.match(/^ {0,3}(?:> ?)*(`{3,}|~{3,})(.*)$/s);
     if (fence) { if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = ''; return fence; }
     if (mark && !mark[2].includes('`')) return fence = mark[1];
     const text = line.trim();
@@ -76,12 +76,19 @@ const cache = new WeakMap();
 export function info(note) {
   const known = cache.get(note);
   if (known && known.content === note.content && known.title === note.title && known.own === note.tags) return known;
+  let result; try { result = parse(note); } catch (error) { // One odd note must not take the search, the links or the graph of all others away. Its text stays out of the log.
+    console.error('읽지 못한 노트', note.path, error.name); result = { content: note.content, title: note.title, own: note.tags, front: { props: [], length: 0, lines: 0 }, links: [], headings: [], tags: [], tagKeys: [], aliases: [], text: note.content, lowerText: note.content.toLowerCase(), lowerTitle: norm(note.title) };
+  }
+  cache.set(note, result);
+  return result;
+}
+function parse(note) {
   const { content } = note;
   const front = frontmatter(content);
   const masked = blank(content.slice(0, front.length)) + maskCode(content.slice(front.length));
   const links = [...masked.matchAll(LINK)].map(m => ({ target: m[2].trim(), raw: m[2], start: m.index + m[1].length + 2, embed: Boolean(m[1]) }));
   const headings = [];
-  masked.split('\n').forEach((line, index) => { const m = line.match(/^ {0,3}(#{1,6})[ \t]+([^ \t].*)$/); if (m) headings.push({ line: index, level: m[1].length, text: headingText(m[2]) }); });
+  masked.split('\n').forEach((line, index) => { const m = line.match(/^ {0,3}(#{1,6})[ \t]+([^ \t].*)$/s); if (m) headings.push({ line: index, level: m[1].length, text: headingText(m[2]) }); });
   const property = names => front.props.filter(([key]) => names.includes(key.toLowerCase())).flatMap(([, value]) => Array.isArray(value) ? value : value.split(/[,\s]+/)).filter(Boolean);
   const tags = new Map();
   for (const tag of [...note.tags, ...property(['tags', 'tag', 'folio-tags']), ...[...masked.matchAll(TAG)].map(m => m[2])]) {
@@ -90,9 +97,7 @@ export function info(note) {
   }
   const aliases = front.props.filter(([key]) => ['aliases', 'alias'].includes(key.toLowerCase())).flatMap(([, value]) => value).filter(Boolean);
   const text = content.slice(front.length).normalize('NFC');
-  const result = { content, title: note.title, own: note.tags, front, links, headings, tags: [...tags.values()], tagKeys: [...tags.keys()], aliases, text, lowerText: text.toLowerCase(), lowerTitle: norm(note.title) };
-  cache.set(note, result);
-  return result;
+  return { content, title: note.title, own: note.tags, front, links, headings, tags: [...tags.values()], tagKeys: [...tags.keys()], aliases, text, lowerText: text.toLowerCase(), lowerTitle: norm(note.title) };
 }
 export const hasTag = (note, tag) => { const key = norm(tag); return info(note).tagKeys.some(t => t === key || t.startsWith(key + '/')); };
 export const inFolder = (note, folder) => note.folder === folder || note.folder.startsWith(folder + '/');
