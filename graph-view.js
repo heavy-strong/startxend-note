@@ -88,7 +88,11 @@ export function createGraph(app) {
 
   // ── Drawing ──────────────────────────────────────────────────────────────
   function readColors() { const style = getComputedStyle(document.body), of = name => style.getPropertyValue('--' + name).trim(); colors = { back: of('graph-back'), dot: of('graph-dot'), single: of('graph-single'), missing: of('graph-missing'), line: of('graph-line'), ink: of('ink'), accent: of('accent') }; }
-  function resize() { const area = canvas.parentElement.getBoundingClientRect(), next = devicePixelRatio || 1; if (!area.width || (area.width === width && area.height === height && ratio === next)) return; width = area.width; height = area.height; ratio = next; canvas.width = Math.round(width * ratio); canvas.height = Math.round(height * ratio); if (scene?.drawn && !scene.moved) fit(scene, false); else if (scene?.drawn) { const view = scene.view; measureFit(scene); scene.view = view; } draw(); }
+  function resize() { const area = canvas.parentElement.getBoundingClientRect(), next = devicePixelRatio || 1; if (!area.width || (area.width === width && area.height === height && ratio === next)) return; width = area.width; height = area.height; ratio = next; panels = null; canvas.width = Math.round(width * ratio); canvas.height = Math.round(height * ratio); if (scene?.drawn && !scene.moved) fit(scene, false); else if (scene?.drawn) { const view = scene.view; measureFit(scene); scene.view = view; } draw(); }
+  /** Where boxes lie over the picture. Read again when one of them changes, not in each frame. */
+  const over = ['#graph-scope', '#graph-find', '#graph-tools', '#graph-settings', '#graph-list', '#graph-card', '#graph-foot', '#graph-zoom'].map(id => $(id)); let panels = null;
+  function readPanels() { const area = canvas.getBoundingClientRect(); return over.map(item => item.getBoundingClientRect()).filter(box => box.width).map(box => [box.left - area.left, box.right - area.left, box.top - area.top, box.bottom - area.top]); }
+  const watch = new ResizeObserver(() => { panels = null; draw(); }); for (const item of over) watch.observe(item);
   const draw = () => { if (!frame && !box.hidden) frame = requestAnimationFrame(paint); };
   function dots(list, color, alpha, grow = 0) {
     if (!alpha || !list.length) return; ctx.globalAlpha = alpha; ctx.fillStyle = color; ctx.beginPath();
@@ -121,7 +125,7 @@ export function createGraph(app) {
     const add = (i, long = false) => { const [sx, sy] = toScreen(x[i], y[i]); if (sx < -90 || sx > width + 90 || sy < -30 || sy > height + 20) return; const title = long ? graph.nodes[i].title : cut(graph.nodes[i].title, LONGEST, measure); items.push({ x: sx, y: sy, r: size(i) + (i === scene.chosen ? 6 : 0), width: measure(title) * text / 12 }); who.push([i, title]); };
     const first = held >= 0 ? [held, ...[...graph.near[held]].sort((a, b) => graph.nodes[b].degree - graph.nodes[a].degree).slice(0, 30)] : [...matched].slice(0, 200); for (const i of first) add(i, i === held);
     if (held < 0 || glow < 1) for (const i of rank) { if (k++ >= most || items.length > 700) break; if (first.includes(i) || !visible(scene, i)) continue; add(i); }
-    const fits = new Map(fitNames(items, { height: text + 3 }).map(n => [who[n][0], [items[n], who[n][1]]])); let again = false; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.font = font(text); ctx.lineJoin = 'round';
+    const fits = new Map(fitNames(items, { height: text + 3, boxes: panels ??= readPanels() }).map(n => [who[n][0], [items[n], who[n][1]]])); let again = false; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.font = font(text); ctx.lineJoin = 'round';
     for (const i of fits.keys()) if (!scene.names.has(i)) scene.names.set(i, calm.matches || scene.names.size === 0 ? 1 : 0);
     for (const [i, was] of [...scene.names].sort((a, b) => (a[0] === held) - (b[0] === held))) { // The one under the pointer on top
       const there = fits.get(i); let alpha = clamp(was + (there ? 1 : -1) * (calm.matches ? 1 : passed / 140), 0, 1); if (!there) alpha = 0; if (alpha <= 0 && !there) { scene.names.delete(i); continue; } scene.names.set(i, alpha); if (alpha < 1) again = true;

@@ -1,6 +1,7 @@
 // What the graph shows (docs/graph.md): notes and links as numbers, who is near whom, and which names fit.
 // Pure: no DOM and no canvas. Where the dots stand is decided in graph-layout.js.
-import { info, norm, resolve } from './notes.js';
+import { isFile, leadsTo, linksOf } from './links.js';
+import { norm } from './notes.js';
 
 /**
  * `{ nodes, links, near }`. A node is `{ key, title, note, degree }`; `note` is null for a name that is only
@@ -10,12 +11,12 @@ import { info, norm, resolve } from './notes.js';
 export function buildGraph(notes, index, { missing = true } = {}) {
   const nodes = notes.map(note => ({ key: note.path ?? note.id, title: note.title, note, degree: 0 })), at = new Map(notes.map((note, i) => [note, i])), unknown = new Map(), pairs = new Set(), links = [];
   notes.forEach((from, a) => {
-    for (const link of info(from).links) {
-      const hit = resolve(index, link.target, from); let b = at.get(hit.note);
+    for (const link of linksOf(from)) {
+      const hit = leadsTo(index, link, from); let b = at.get(hit.note);
       if (b === undefined) {
-        if (hit.note || !missing || !hit.title) continue;
+        if (hit.note || !missing || !hit.title || isFile(hit.title)) continue;
         const name = norm(hit.title); b = unknown.get(name);
-        if (b === undefined) { unknown.set(name, b = nodes.length); nodes.push({ key: '?' + name, title: hit.title, note: null, target: link.target, from, degree: 0 }); }
+        if (b === undefined) { unknown.set(name, b = nodes.length); nodes.push({ key: '?' + name, title: hit.title, note: null, target: hit.target, from, degree: 0 }); }
       }
       const pair = a < b ? a * 1e7 + b : b * 1e7 + a; if (a === b || pairs.has(pair)) continue;
       pairs.add(pair); links.push([a, b]);
@@ -57,12 +58,13 @@ export const NAMES_AT_FIT = 26;
 export const namesWanted = (zoom, more = 1) => Math.round(NAMES_AT_FIT * more * Math.max(1, zoom) ** 2);
 /**
  * The names that fit. `items` come in the order of their rank as `{ x, y, r, width }` on the screen; a name stands
- * below its dot, `gap` under it. Returns the numbers of those whose box does not touch another name.
+ * below its dot, `gap` under it. Returns the numbers of those whose box does not touch another name
+ * or one of the `boxes` `[left, right, top, bottom]`, which are the panels over the picture.
  */
-export function fitNames(items, { height = 15, gap = 4, margin = 5 } = {}) {
+export function fitNames(items, { height = 15, gap = 4, margin = 5, boxes: panels = [] } = {}) {
   const CELL = 48, taken = new Map(), shown = [];
   items.forEach((item, i) => {
-    const left = item.x - item.width / 2 - margin, right = item.x + item.width / 2 + margin, top = item.y + item.r + gap - 1, bottom = top + height + 1, cells = [];
+    const left = item.x - item.width / 2 - margin, right = item.x + item.width / 2 + margin, top = item.y + item.r + gap - 1, bottom = top + height + 1, cells = []; if (panels.some(box => box[0] < right && box[1] > left && box[2] < bottom && box[3] > top)) return;
     for (let cx = Math.floor(left / CELL); cx <= Math.floor(right / CELL); cx++) for (let cy = Math.floor(top / CELL); cy <= Math.floor(bottom / CELL); cy++) {
       const cell = cx * 1e5 + cy, boxes = taken.get(cell); if (boxes?.some(box => box[0] < right && box[1] > left && box[2] < bottom && box[3] > top)) return; cells.push(cell);
     }

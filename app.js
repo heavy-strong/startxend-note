@@ -2,7 +2,8 @@ import { localDay, validateVault } from './core.js';
 import { editedSentences, follow, kindOf, LABELS, onlyKind, originOf, percentages, sentences, shares } from './authorship/core.js';
 import { answerPaste, confirmMine, correctOrigin, updateOrigin } from './authorship/extension.js';
 import { escapeHTML as esc, markdown } from './markdown.js';
-import { backlinks, buildIndex, dailyTemplate, folderTree, frontmatter, hasTag, inFolder, info, linkable, norm, renameLinks, resolve, search as searchNotes, snippet, templateChanges, templates } from './notes.js';
+import { backlinks, leadsTo } from './links.js';
+import { buildIndex, dailyTemplate, folderTree, frontmatter, hasTag, inFolder, info, linkable, norm, renameLinks, search as searchNotes, snippet, templateChanges, templates } from './notes.js';
 import { createEditor, format } from './editor.js';
 import { createGraph } from './graph-view.js';
 import { createGrowth } from './growth-view.js';
@@ -46,7 +47,7 @@ let refreshTimer;
 const refreshSoon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => { index = buildIndex(active()); if ($('#editor-dialog').open) refreshSide(); else render(); }, 200); };
 const active = () => store.notes.filter(note => !note.deleted);
 const current = () => store.notes.find(note => note.id === currentId && !note.deleted);
-const lookup = target => { const { note } = resolve(index, target, current()); return note && { content: note.content, get marks() { return store.marksOf(note); } }; };
+const lookup = (target, { how, from } = {}) => { const { note } = leadsTo(index, { how, address: target }, from ?? current()); return note && { note, content: note.content, get marks() { return store.marksOf(note); } }; };
 const message = error => String(error?.message ?? error).replace(/Error invoking remote method '[^']+': (Error: )?/, '');
 
 // A popover shares the top layer with modal dialogs, so messages stay visible above the editor.
@@ -90,7 +91,7 @@ let selectFrame;
 const editor = createEditor($('#note-content'), {
   onChange(text, marks) { const note = current(); if (!note) return; store.edit(note, text, marks); schedulePreview(); },
   onPaste: askOrigin,
-  onOpenLink: target => openLink(target),
+  onOpenLink: (target, how) => openLink(target, { how }),
   onUnfold: () => growth.unfold(),
   onSelect: () => { cancelAnimationFrame(selectFrame); selectFrame = requestAnimationFrame(() => growth.showTarget()); },
   suggest,
@@ -101,7 +102,7 @@ function suggest(query) {
 }
 /** Tells the page that entries or folding changed. */
 const growth = createGrowth({ store, editor, current, active, mode: () => mode(), toast, lookup, suggest, remember, ask: (label, value) => ask(label, value), createNote: (title, text, marks) => createNote(title, text, '', marks), changed: () => { if ($('#editor-dialog').open && current()) updatePreview(); }, closed: () => { if (!$('#editor-dialog').open) render(); } });
-const graph = createGraph({ root: () => store.root, notes: active, index: () => index, open: id => openNote(id), create: (target, from) => openLink(target, from), toast });
+const graph = createGraph({ root: () => store.root, notes: active, index: () => index, open: id => openNote(id), create: (target, from) => openLink(target, { from }), toast });
 if (navigator.webdriver) window.folioGraph = graph; // For the browser tests.
 const trail = { back: [], forward: [] };
 const mode = () => $('.writing-area').dataset.mode;
@@ -159,8 +160,9 @@ async function openNote(id, { heading = '', step = null, from, to } = {}) {
   else if (mode() !== 'preview' && !note.readonly) editor.view.focus();
 }
 async function navigate(from, to) { while (trail[from].length) { const id = trail[from].pop(); if (!store.notes.some(note => note.id === id && !note.deleted)) continue; trail[to].push(currentId); await openNote(id, { step: from }); return; } }
-async function openLink(target, from = current()) {
-  const hit = resolve(index, target, from);
+/** `how` is 'markdown' for the address of `[text](address)`. */
+async function openLink(address, { how, from = current() } = {}) {
+  const hit = leadsTo(index, { how, address }, from), { target } = hit;
   if (hit.note) return openNote(hit.note.id, { heading: hit.heading });
   if (!hit.title) return;
   if (store.notes.some(note => note.deleted && norm(note.title) === norm(hit.title))) return toast(`“${hit.title}” 노트는 휴지통에 있습니다. 복원한 뒤 다시 시도하세요.`);
@@ -379,7 +381,7 @@ listen(document, 'click', async event => {
   if (d.sort) { sort = d.sort; shown = PAGE; $$('[data-sort]').forEach(button => button.classList.toggle('selected', button === el)); render(); }
   if (d.mode) setMode(d.mode);
   if (d.kind !== undefined) { searchKind = d.kind; $$('#search-kinds button').forEach(button => button.classList.toggle('active', button === el)); search(); $('#global-search').focus(); }
-  if (d.link) await openLink(d.link);
+  if (d.link) await openLink(d.link, { how: d.how, from: store.notes.find(note => note.id === d.from) });
   if (d.heading) showLine(Number(d.heading));
   if (d.command) { $('#search-dialog').close(); await run(d.command); }
   if (d.format) format(editor, d.format);

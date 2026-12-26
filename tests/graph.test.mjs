@@ -19,6 +19,16 @@ test('links, missing notes, links to itself and links written twice', () => {
 test('notes of the same name in several folders are different dots, and links go where the editor opens them', () => {
   const graph = made([note('일/회의', '[[메모]]'), note('일/메모'), note('집/메모'), note('집/장보기', '[[메모]]'), note('시작', '[[집/메모]]')]); assert.equal(graph.nodes.length, 5); assert.deepEqual(graph.links, [[0, 1], [3, 2], [4, 2]]); assert.equal(new Set(graph.nodes.map(node => node.key)).size, 5);
 });
+test('Markdown links count like wiki links; pictures and other files are not missing notes', () => {
+  const graph = made([note('일/가', '[글](나.md) [글](../다.md#제목) [글](없음.md) [밖](https://a.b/c.md) `[글](코드.md)`\n<!-- [글](주석.md) -->'), note('일/나', '![[그림.png]] [[문서.PDF#page=2]] ![](사진%20둘.jpg) [표](표.xlsx)'), note('다', '[[Node.js]] [[v1.2]] [[발표.pptx 정리]]'), note('Node.js')]);
+  assert.deepEqual(names(graph), ['가', '나', '다', 'Node.js', '없음', 'v1.2', '발표.pptx 정리']); assert.deepEqual(pairs(graph), ['가-나', '가-다', '가-없음', '다-Node.js', '다-v1.2', '다-발표.pptx 정리']);
+  const missing = graph.nodes.find(node => node.title === '없음'); assert.equal(missing.target, '없음'); assert.equal(missing.from.title, '가');
+  assert.deepEqual(names(made([note('가', '[[그림.png]]'), note('그림.png')])), ['가', '그림.png']); // A note of that name exists.
+});
+test('names stay clear of the panels', () => {
+  const items = [{ x: 100, y: 100, r: 4, width: 60 }, { x: 100, y: 300, r: 4, width: 60 }, { x: 260, y: 100, r: 4, width: 60 }]; assert.deepEqual(fitNames(items), [0, 1, 2]);
+  assert.deepEqual(fitNames(items, { boxes: [[120, 220, 90, 140]] }), [1, 2]); assert.deepEqual(fitNames(items, { boxes: [[120, 235, 90, 140], [0, 500, 310, 330]] }), []);
+});
 test('nothing, one note and notes without any link', () => {
   for (const [notes, count] of [[[], 0], [[note('가')], 1], [[note('가', '[[가]]')], 1], [Array.from({ length: 40 }, (_, i) => note('노트 ' + i)), 40]]) { const graph = made(notes), { layout } = laid(graph); assert.equal(graph.nodes.length, count); assert.equal(graph.links.length, 0); assert.ok([...layout.x, ...layout.y].every(Number.isFinite)); assert.equal(new Set(Array.from(layout.x, (x, i) => `${Math.round(x)},${Math.round(layout.y[i])}`)).size, count); }
 });

@@ -128,7 +128,6 @@ export function resolve(index, target, from) {
   const note = found.reduce((best, item) => (!best || rank(item) < rank(best) ? item : best), null);
   return { note, heading, title, byAlias: byAlias && Boolean(note) };
 }
-export const backlinks = (index, notes, note) => notes.filter(other => other !== note && info(other).links.some(link => resolve(index, link.target, other).note === note));
 
 export const linkable = title => Boolean(title.trim()) && !/[\[\]|#^]/.test(title);
 /**
