@@ -57,6 +57,12 @@ export function shared(a, b) {
   if (tail && isLow(a.charCodeAt(a.length - tail))) tail--;
   return { head, tail };
 }
+/** One mark for all of a range: AI if any of it is AI, 내 글 only if everything is. */
+function leastMine(runs, { from, to }) {
+  if (to <= from) return markAt(runs, Math.max(0, from - 1)) ?? UNKNOWN;
+  const found = []; each(runs, from, to, (_from, _to, mark) => found.push(mark));
+  return found.find(mark => kindOf(mark) === 'a') ?? found.find(mark => kindOf(mark) !== MINE) ?? found[0] ?? UNKNOWN;
+}
 const WORDS = 2000, KEEP = 8;
 /** Longer unchanged stretches inside a rewritten passage. Short ones may be chance, so they do not count. */
 function common(a, b) {
@@ -91,11 +97,12 @@ export function edits(before, after) {
 /**
  * Marks for `after`, when `marks` describe `before`. Unchanged text keeps its kind and new text is
  * 출처 모름. With `inherit`, new text takes the kind of what it replaces: a renamed link, a filled-in date.
+ * It is 내 글 only if all of that was. `like` in a change names another place to take the kind from.
  */
 export function follow(marks, before, after, { inherit = false, changes = null } = {}) {
   if (before === after) return marks;
   const steps = changes ?? edits(before, after);
-  const runs = splice(marks.runs, steps.map(({ from, to, insert }) => ({ from, to, runs: fill(insert.length, inherit ? markAt(marks.runs, to > from ? from : Math.max(0, from - 1)) ?? UNKNOWN : UNKNOWN) })));
+  const runs = splice(marks.runs, steps.map(({ from, to, insert, like = { from, to } }) => ({ from, to, runs: fill(insert.length, inherit ? leastMine(marks.runs, like) : UNKNOWN) })));
   return { runs: inherit ? runs : doubted(runs, after, steps), origins: marks.origins };
 }
 /**

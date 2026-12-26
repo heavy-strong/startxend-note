@@ -1,6 +1,6 @@
 import MarkdownIt from 'markdown-it';
 import { UNKNOWN } from './authorship/core.js';
-import { isFile, noteAddress } from './links.js';
+import { isFile, noteAddress, WIKI_LINK } from './links.js';
 import { frontmatter } from './notes.js';
 import { readingMarks, withMarks } from './reading-marks.js';
 
@@ -11,12 +11,12 @@ const esc = value => escapeHTML(String(value)).replaceAll("'", '&#39;');
 md.validateLink = url => /^(https?:|mailto:)/i.test(url.trim());
 md.linkify.set({ fuzzyLink: false, fuzzyEmail: false });
 
-const WIKI = /(!?)\[\[([^\[\]|\n]+)(?:\|([^\[\]\n]*))?\]\]/y;
+const WIKI = new RegExp('(!?)' + WIKI_LINK, 'y');
 md.inline.ruler.before('link', 'wiki', (state, silent) => {
   WIKI.lastIndex = state.pos;
   const match = WIKI.exec(state.src);
   if (!match || match.index + match[0].length > state.posMax) return false;
-  if (!silent) state.push('wiki', '', 0).meta = { embed: Boolean(match[1]), target: match[2].trim(), label: match[3]?.trim() };
+  if (!silent) state.push('wiki', '', 0).meta = { embed: Boolean(match[1]), target: match[2].replace(/\\$/, '').trim(), label: match[3]?.trim() };
   state.pos += match[0].length;
   return true;
 });

@@ -9,13 +9,16 @@ import { tags } from '@lezer/highlight';
 import { authorship, marks, origin, setMarks, shownMarks } from './authorship/extension.js';
 import { edits } from './authorship/core.js';
 import { dressed } from './growth.js';
-import { linksOf } from './links.js';
+import { linksOf, WIKI_LINK } from './links.js';
 import { frontmatter } from './notes.js';
 
 /** The only way the app itself changes text. Typing and pasting go through CodeMirror directly. */
 export function applyEdit(view, changes, source, { selection, undo = true } = {}) {
   view.dispatch({ changes, selection, annotations: [origin.of(source), Transaction.addToHistory.of(undo)], scrollIntoView: Boolean(selection) });
 }
+
+/** A change that is not a step to undo: undo takes back what was typed and leaves this as it is. */
+export const fromOutside = (changes, value) => ({ changes, effects: setMarks.of(value), annotations: [origin.of({ kind: 'external' }), Transaction.addToHistory.of(false)] });
 
 /** Where writing starts: below the properties. Text in front of them would turn them into plain text. */
 export const bodyStart = text => frontmatter(text).length;
@@ -25,14 +28,14 @@ export const needsLine = state => {
   return main.empty && main.head === end && state.doc.lines > 1 && /^---[ \t]*$/.test(state.doc.lineAt(end).text) && frontmatter(state.doc.toString()).length === end;
 };
 
-const LINK = /!?\[\[([^\[\]|\n]+)(?:\|[^\[\]\n]*)?\]\]/g;
+const LINK = new RegExp('!?' + WIKI_LINK, 'g'), ONE = new RegExp('^' + WIKI_LINK);
 // Reading a link as one piece also keeps very long paragraphs fast: the parser otherwise
 // compares every closing bracket with all earlier opening ones.
 export const wikiSyntax = {
   defineNodes: [{ name: 'WikiLink', style: tags.link }],
   parseInline: [{ name: 'WikiLink', before: 'Link', parse(cx, next, pos) {
     if (next !== 91 || cx.char(pos + 1) !== 91) return -1;
-    const match = /^\[\[[^\[\]\n]+\]\]/.exec(cx.slice(pos, Math.min(cx.end, pos + 500)));
+    const match = ONE.exec(cx.slice(pos, Math.min(cx.end, pos + 500)));
     return match ? cx.addElement(cx.elt('WikiLink', pos, pos + match[0].length)) : -1;
   } }],
 };
@@ -172,14 +175,11 @@ export function createEditor(parent, { onChange, onOpenLink, suggest, onPaste, o
       if (!same(now.parts, parts, ['from', 'to']) || !same(now.pieces, pieces, ['from', 'to', 'mark', 'state', 'about'])) view.dispatch({ effects: setLayer.of({ parts, pieces }) });
     },
     setReadOnly(value) { if (value !== readOnly) { readOnly = value; view.dispatch({ effects: editable.reconfigure(value ? locked : []) }); } },
-    /** Bring in text from another program. The caret, selection and own undo steps stay where they are. */
-    external(text, value) {
-      const changes = edits(api.text, text);
-      if (changes.length || value !== view.state.field(marks)) view.dispatch({ changes, effects: setMarks.of(value), annotations: [origin.of({ kind: 'external' }), Transaction.addToHistory.of(false)] });
+    /** Bring in text from another program, or new addresses of links after a rename. The caret, selection and own undo steps stay where they are. */
+    external(text, value, changes = edits(api.text, text)) {
+      if (changes.length || value !== view.state.field(marks)) view.dispatch(fromOutside(changes, value));
     },
     get marks() { return view.state.field(marks); },
-    /** Change the whole text in small steps, for example after a rename. */
-    rewrite(text, kind) { const changes = edits(api.text, text); if (changes.length) applyEdit(view, changes, { kind }); },
     /** `source` is `{ kind, runs, origins }` or only the kind. */
     replace(from, to, insert, source, selection) { api.change({ from, to, insert }, source, selection); },
     change(changes, source, selection) { if (readOnly) return; view.focus(); applyEdit(view, changes, typeof source === 'string' ? { kind: source } : source, { selection: selection && EditorSelection.range(...selection) }); },

@@ -27,7 +27,7 @@ export function encodeText(raw, text) {
   while (tail < lines.length - head && tail < next.length - head && lines[lines.length - 1 - tail] === next[next.length - 1 - tail]) tail++;
   return bom + next.map((line, i) => {
     if (i === next.length - 1) return line;
-    const old = i < head ? i : i >= next.length - tail ? lines.length - (next.length - i) : -1;
+    const old = i < head ? i : i >= next.length - tail ? lines.length - (next.length - i) : lines.length === next.length ? i : -1; // As many lines as before: the text in them changed.
     return line + (ends[old] || usual);
   }).join('');
 }
