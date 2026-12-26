@@ -7,7 +7,7 @@ import { FolderVault, textHash } from '../desktop/folder-vault.mjs';
 import { claimsHuman } from '../notes.js';
 import { merge3 } from '../shared/merge.js';
 import { invalidTitle, isHidden, pathKey, safeName } from '../shared/names.js';
-import { fate, put, Refused, withoutLater, withoutOthers } from './text.js';
+import { fate, put, Refused, withoutLater } from './text.js';
 
 const number = (name, fallback) => { const value = Number(process.env[name]); return Number.isFinite(value) && value > 0 ? value : fallback; }; // For the tests.
 const PATIENCE = number('FOLIO_WAIT_MS', 8000);   // How long another program may take to save its text.
@@ -169,8 +169,10 @@ export class Folder {
     /** `lost` is written again, `late` as well if no record comes. Everything else stays as it is. */
     const judge = note => {
       if (!note.text && last.text) return 'empty';
-      const theirs = withoutLater(note, last.marks), own = item => withoutOthers(item, last.marks, mine);
-      const state = passage ? fate(last.note.text, last.text, theirs, body, passage) : fate(own(last.note), own(last), own(note), body); if (state !== 'lost') return state;
+      const theirs = withoutLater(note, last.marks), known = last.marks.origins, own = known[mine.at(-1)]?.text ?? body;
+      // What other commands put in: it stood there before ours, came later, or came back after it was written over.
+      const others = Object.entries({ ...known, ...note.marks?.origins }).filter(([id, { how, text }]) => how === 'command' && text && text !== own && !mine.includes(id) && (!known[id] || last.note.text.includes(text) || note.text.includes(text))).map(([, { text }]) => text);
+      const state = fate(last.note.text, last.text, passage ? theirs : note.text, body, passage, own, others); if (state !== 'lost') return state;
       // Folio puts a new file in the place of the old one, with its record, and had read ours: there it is no accident.
       // Another command does the same, but only adds to what it finds.
       return gone || ([last.file, note.made].includes(note.file) || theirs !== note.text ? 'lost' : note.fits ? 'undone' : 'late');

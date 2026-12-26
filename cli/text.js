@@ -119,50 +119,58 @@ const linesOf = text => { const found = new Map(); for (const line of text.slice
 const more = (a, b) => [...a].filter(([line, n]) => n > (b.get(line) ?? 0)).map(([line]) => line);
 /** Without properties and empty lines: programs add and drop those by themselves. */
 const plain = text => text.slice(frontmatter(text).length).split('\n').map(line => line.trimEnd()).filter(Boolean).join('\n');
-/** Is one line a correction of the other? Most of the shorter one stands in the other, in order. */
-function alike(a, b) {
-  const [x, y] = [a, b].map(line => [...line.replace(/^[\s>#*+-]+/, '').replace(/\s/g, '')].slice(0, 2000)).sort((p, q) => p.length - q.length); if (!x.length) return false;
+/** Is one line a correction of the other? Most of the shorter one stands in the other, in order. Then how much they share, up to 1, else 0. */
+function likeness(a, b) {
+  const [x, y] = [a, b].map(line => [...line.replace(/^[\s>#*+-]+/, '').replace(/\s/g, '')].slice(0, 2000)).sort((p, q) => p.length - q.length); if (!x.length) return 0;
   let row = new Uint16Array(y.length + 1); for (const letter of x) { const next = new Uint16Array(y.length + 1); for (let i = 0; i < y.length; i++) next[i + 1] = letter === y[i] ? row[i] + 1 : Math.max(row[i + 1], next[i]); row = next; }
-  return row[y.length] >= x.length * .7;
+  return row[y.length] >= x.length * .7 ? row[y.length] / y.length : 0;
 }
+const alike = (a, b) => likeness(a, b) > 0, nearest = (line, lines) => Math.max(0, ...lines.map(own => likeness(own, line)));
 /** The text without lines that other commands put in after ours: they may look just like it. */
 export function withoutLater({ text, marks }, known) {
   const later = new Set(Object.keys(marks.origins).filter(id => marks.origins[id].how === 'command' && !known.origins[id])); if (!later.size) return text;
   const theirs = text.split(''); each(marks.runs, 0, text.length, (from, to, mark) => { if (later.has(originOf(mark))) for (let i = from; i < to; i++) if (theirs[i] !== '\n') theirs[i] = ''; }); return theirs.join('');
 }
-/**
- * The text without the lines of other commands, known or not. An editor that writes an older text again brings them back
- * without their marks, so the text that each origin keeps counts, too: once, as whole lines. `mine` are our origins.
- */
-export function withoutOthers({ text, marks }, known, mine) {
-  const origins = { ...known.origins, ...marks?.origins }, others = Object.keys(origins).filter(id => origins[id].how === 'command' && !mine.includes(id)); if (!others.length) return text;
-  const whose = new Uint8Array(text.length), letters = part => part.replace(/\s/g, '').length, seen = new Map(), own = mine.map(id => origins[id]?.text);
-  if (marks) each(marks.runs, 0, text.length, (from, to, mark) => { const id = originOf(mark); if (mine.includes(id)) whose.fill(2, from, to); else if (others.includes(id)) { whose.fill(1, from, to); seen.set(id, (seen.get(id) ?? 0) + letters(text.slice(from, to))); } });
-  for (const id of others) {
-    const part = origins[id].text; if (!part || (seen.get(id) ?? 0) * 2 > letters(part) || own.includes(part)) continue; // An empty line or a word may keep its mark when the rest is gone.
-    for (let at = text.indexOf(part); at >= 0; at = text.indexOf(part, at + 1)) { const end = at + part.length; if ((at && text[at - 1] !== '\n') || (end < text.length && text[end] !== '\n') || whose.subarray(at, end).includes(2)) continue; whose.fill(1, at, end); break; }
-  }
-  let at = 0; return text.split('\n').filter(line => { let all = 0, theirs = 0; for (let i = 0; i < line.length; i++) if (/\S/.test(line[i])) { all++; if (whose[at + i] === 1) theirs++; } at += line.length + 1; return !all || theirs * 2 <= all; }).join('\n');
+/** The text without what other commands wrote, where it stands whole. Of two texts that begin alike the longer one is meant; ours stays. */
+function withoutOthers(text, own, others) {
+  const lines = text.split('\n'), blocks = [own, ...others].map(part => part.split('\n')).sort((a, b) => b.length - a.length), left = [];
+  for (let i = 0; i < lines.length;) { const found = blocks.find(block => block.every((line, k) => line === lines[i + k])); if (found && found.join('\n') !== own) i += found.length; else left.push(...lines.slice(i, i += found?.length ?? 1)); }
+  return left.join('\n');
 }
 /** The command may have added properties. They say nothing about whose text is there. */
 const inner = text => text.slice(frontmatter(text).length);
+/** How often `part` stands there. Inside a longer word it is no more than a part of that word. */
+function times(text, part) {
+  const joins = (a, b) => /[\p{L}\p{N}]/u.test(a ?? '') && /[\p{L}\p{N}]/u.test(b ?? ''); let n = 0;
+  if (part) for (let at = text.indexOf(part); at >= 0; at = text.indexOf(part, at + part.length)) if (!joins(text[at - 1], part[0]) && !joins(part.at(-1), text[at + part.length])) n++;
+  return n;
+}
+const isHead = line => /^>\s*\[!ai\]/i.test(line), wordsOf = text => text.split('\n').filter(line => line.trim() && !isHead(line)), heads = text => text.split('\n').filter(isHead).length;
+/** For text that took the place of `passage`. */
+function fateOfPassage(before, written, now, body, passage) {
+  if (now === written || (body && count(now, body) > count(before, body))) return 'kept';
+  if (plain(now) === plain(before)) return plain(written) === plain(before) ? 'kept' : 'undone';
+  const old = linesOf(before), ours = linesOf(written), there = linesOf(now), changed = more(old, there), news = more(there, old);
+  if (changed.length * news.length > 400) return 'unsure'; // Not a word or two: the whole note is another one.
+  if (count(written, passage) < count(before, passage) ? count(now, passage) >= count(before, passage) : more(old, ours).every(line => (there.get(line) ?? 0) >= old.get(line))) return 'lost';
+  const other = more(there, ours); return more(ours, there).filter(line => !other.some(own => alike(own, line))).length * 2 > ours.size || distance(inner(now), inner(written)) >= distance(inner(now), inner(before)) ? 'unsure' : 'kept'; // An edit of the new text; not of the old one, and not another note.
+}
+/** For text that was added. Where the text of another command stands whole, it says nothing about ours. */
+function fateOfAdded(before, written, now, body, own, others) {
+  if (now === written) return 'kept';
+  const was = withoutOthers(before, own, others), is = withoutOthers(now, own, others); if (times(is, body) > times(was, body)) return 'kept';
+  if (plain(is) === plain(was)) return plain(written) === plain(before) ? 'kept' : 'undone';
+  const old = linesOf(was), there = linesOf(is), changed = more(old, there).filter(line => !isHead(line)), news = more(there, old).filter(line => !isHead(line)); if (changed.length * news.length > 400) return 'unsure';
+  // A line that is new belongs to the line it is nearest to: one of ours, one of the note, or one of another command.
+  const gone = others.filter(text => !`\n${now}\n`.includes(`\n${text}\n`)), rivals = [...changed, ...gone.flatMap(wordsOf)], added = []; let doubt = heads(is) > heads(was) + gone.filter(isHead).length; // Only the first line of our callout is left.
+  for (const line of news) { const mine = nearest(line, wordsOf(body)), theirs = nearest(line, rivals); if (mine > theirs && mine >= .5) return 'kept'; if (mine && mine >= theirs) doubt = true; if (!theirs) added.push(line); }
+  // The name is of another note now, or the new text may be what became of ours. A callout would have left its first line.
+  return doubt || changed.filter(line => !news.some(other => alike(line, other))).length * 2 > old.size || (added.length > 0 && heads(written) === heads(before)) ? 'unsure' : 'lost';
+}
 /**
  * What happened to the text of the command since it was written? `lost`: another program put back the text from
  * before, with something of its own. `undone`: exactly the text from before is there again, so somebody took it back.
  * `unsure`: it is not there, and it may have been corrected or replaced by a person. Only `lost` is written again.
+ * `own` is the text as it was put in, `others` what other commands put in.
  */
-export function fate(before, written, now, body, passage) {
-  if (now === written || (body && count(now, body) > count(before, body))) return 'kept';
-  if (plain(now) === plain(before)) return plain(written) === plain(before) ? 'kept' : 'undone';
-  const old = linesOf(before), ours = linesOf(written), there = linesOf(now), fresh = more(ours, old), changed = more(old, there), news = more(there, old);
-  if (changed.length * news.length > 400) return 'unsure'; // Not a word or two: the whole note is another one.
-  if (passage) {
-    if (count(written, passage) < count(before, passage) ? count(now, passage) >= count(before, passage) : more(old, ours).every(line => (there.get(line) ?? 0) >= old.get(line))) return 'lost';
-    const other = more(there, ours); return more(ours, there).filter(line => !other.some(own => alike(own, line))).length * 2 > ours.size || distance(inner(now), inner(written)) >= distance(inner(now), inner(before)) ? 'unsure' : 'kept'; // An edit of the new text; not of the old one, and not another note.
-  }
-  const added = news.filter(line => !changed.some(was => alike(was, line))), missing = changed.filter(was => !news.some(line => alike(was, line)));
-  if (!fresh.length || fresh.some(line => (there.get(line) ?? 0) > (old.get(line) ?? 0)) || added.some(line => fresh.some(own => alike(own, line)))) return 'kept';
-  // The name is of another note now, or the new text may be what became of ours. A callout would have left its first line.
-  if (missing.length * 2 > old.size || (added.length > 0 && !fresh.some(line => /^>\s*\[!ai\]/i.test(line)))) return 'unsure';
-  return 'lost';
-}
+export const fate = (before, written, now, body, passage, own = body, others = []) => passage ? fateOfPassage(before, written, now, body, passage) : fateOfAdded(before, written, now, body, own, others);
