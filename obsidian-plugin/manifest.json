@@ -1,0 +1,9 @@
+{
+  "id": "folio-authorship",
+  "name": "Folio Authorship",
+  "version": "0.1.0",
+  "minAppVersion": "1.8.9",
+  "description": "Shows which text you wrote, which came from AI and which is a quote, and shares these records with Folio.",
+  "author": "startxend",
+  "isDesktopOnly": true
+}

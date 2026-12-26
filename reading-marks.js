@@ -2,12 +2,12 @@
 // text of each block is looked up in its source lines. Where that fails, the text is 출처 모름.
 import { describe, editedSentences, kindOf, MINE, UNKNOWN } from './authorship/core.js';
 
-const NAMES = { m: 'me', a: 'ai', q: 'quote', u: 'unknown' };
-const MARKUP = /^(?:[\s>*_~`=[\]()#+\-.:|\\!<]|\d+[.)]|\[[ xX]\]|\[![\w-]+\][+-]?)*$/; // What may lie between two pieces of visible text
+export const NAMES = { m: 'me', a: 'ai', q: 'quote', u: 'unknown' };
+export const MARKUP = /^(?:[\s>*_~`=[\]()#+\-.:|\\!<]|\d+[.)]|\[[ xX]\]|\[![\w-]+\][+-]?)*$/; // What may lie between two pieces of visible text
 const URL_PART = /^\]\([^)\n]*\)/;
 
 /** Quick access to parts of the runs; a long note has thousands of blocks. */
-function reader({ runs }) {
+export function reader({ runs }) {
   const starts = []; let end = 0;
   for (const [length] of runs) { starts.push(end); end += length; }
   return (from, to) => {

@@ -23,6 +23,8 @@ function moveNew(from, to) {
     fs.renameSync(from, to);
   }
 }
+const DRAFT_LIFE = 5000; // docs/drafts.md
+const UNSAVED = '다른 앱에 저장하지 않은 글이 있는 노트입니다. 잠시 후 다시 시도해 주세요.';
 const OWN_TEMP = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(\.old)?$/;
 const gone = error => ['ENOENT', 'ENOTDIR'].includes(error.code);
 const localDay = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
@@ -87,10 +89,11 @@ export class FolderVault {
   // and never stops the note from being saved, renamed, trashed or restored.
   recordWork(work) { try { return work() ?? {}; } catch (error) { this.onError(error); return { recordFailed: error.message }; } }
   /** `.folio/authorship/<folder>/<title>.json`. A name that would become too long is shortened with a hash. */
-  recordFile(rel, base = 'authorship') {
+  recordFile(rel, base = 'authorship') { return this.inside(path.join('.folio', base, this.recordName(rel))); }
+  recordName(rel) {
     let name = path.basename(rel).replace(/\.md$/i, '') + '.json';
     if (Buffer.byteLength(name) > 255) name = [...name].slice(0, 40).join('') + '~' + textHash(pathKey(rel)).slice(0, 16) + '.json';
-    return this.inside(path.join('.folio', base, path.dirname(rel), name));
+    return path.join(path.dirname(rel), name);
   }
   readJson(full, { strict = false } = {}) {
     try { const bytes = fs.readFileSync(full), value = JSON.parse(bytes); return value && typeof value === 'object' ? { value, hash: hashOf(bytes) } : null; }
@@ -102,7 +105,6 @@ export class FolderVault {
     try { fs.writeFileSync(temp, bytes, { flag: 'wx', mode: 0o600 }); fs.renameSync(temp, full); } finally { fs.rmSync(temp, { force: true }); }
     return hashOf(bytes);
   }
-  recordKey(top, rel) { try { return pathKey(path.relative(top, this.recordFile(rel)).split(path.sep).join('/')); } catch { return ''; } }
   /** A record somebody else wrote since we last looked, or null. */
   newRecord(rel) {
     const found = this.readJson(this.recordFile(rel), { strict: true }); // Never replace a record that is there but cannot be read.
@@ -133,14 +135,17 @@ export class FolderVault {
    * list is never written again: text added since then would get in. Without the list there is no hint.
    */
   markFirst(notes) {
-    const file = this.inside('.folio/first-seen.json'), human = notes.filter(note => !note.readonly && claimsHuman(note.text)).map(note => [note, textHash(note.text)]);
-    if (!this.ownStat(file)) {
-      if (this.ownStat(path.join(this.own, 'authorship'))) return;
-      this.writeJson(file, { version: 1, hashes: [...new Set(human.map(([, hash]) => hash))].sort() });
-    }
-    const list = this.readJson(file)?.value, hashes = new Set(list?.version === 1 && Array.isArray(list.hashes) ? list.hashes : []);
+    const human = notes.filter(note => !note.readonly && claimsHuman(note.text)).map(note => [note, textHash(note.text)]);
+    if (this.isNew()) try { this.writeJson(this.inside('.folio/first-seen.json'), { version: 1, hashes: [...new Set(human.map(([, hash]) => hash))].sort() }); } finally { this.markOpened(); }
+    else if (!this.ownStat(path.join(this.own, 'opened'))) this.markOpened();
+    const hashes = this.firstSeen();
     for (const [note, hash] of human) if (hashes.has(hash)) note.first = true;
   }
+  /** Stays when the list is lost, so that a later one never takes its place. */
+  markOpened() { this.ownFolder(); fs.writeFileSync(path.join(this.own, 'opened'), '', { flag: 'a', mode: 0o600 }); }
+  /** Was this folder never opened with authorship before? */
+  isNew() { return !this.ownStat(path.join(this.own, 'opened')) && !this.ownStat(path.join(this.own, 'first-seen.json')) && !this.ownStat(path.join(this.own, 'authorship')); }
+  firstSeen() { const list = this.readJson(this.inside('.folio/first-seen.json'))?.value; return new Set(list?.version === 1 && Array.isArray(list.hashes) ? list.hashes : []); }
   /** Give each note its record. A record whose note was renamed while Folio was closed is found by its text. */
   async attachRecords(notes) {
     const top = path.join(this.own, 'authorship');
@@ -176,6 +181,18 @@ export class FolderVault {
     const hash = textHash(text);
     for (const day of days.filter(name => /^\d{4}-\d{2}-\d{2}$/.test(name)).sort().reverse()) { const found = this.readJson(this.recordFile(rel, path.join('history', day))); if (found?.value.hash === hash) return found.value; }
     return null;
+  }
+
+  // ── Unsaved text in other programs (docs/drafts.md) ─────────────────────
+  /** Does another program hold text for this note that is not in the file yet? */
+  hasDraft(rel) {
+    const dir = path.join(this.own, 'drafts'), key = pathKey(rel);
+    let names; try { names = fs.readdirSync(dir).filter(name => name.endsWith('.json')); } catch { return false; }
+    return names.some(name => {
+      const value = this.readJson(path.join(dir, name))?.value, age = Date.now() - value?.time;
+      // Not renewed for a few seconds: that program was closed or crashed.
+      return value?.version === 1 && Math.abs(age) < DRAFT_LIFE && Array.isArray(value.notes) && value.notes.some(item => typeof item === 'string' && pathKey(item) === key);
+    });
   }
 
   // ── Reading ──────────────────────────────────────────────────────────────
@@ -224,6 +241,17 @@ export class FolderVault {
     this.watch(); // Before reading, so that a change during the scan is noticed.
     const { files, folders } = await this.list();
     this.watchFolders(folders);
+    const notes = await this.readNotes(files);
+    this.recordWork(() => this.markFirst(notes));
+    await this.attachRecords(notes).catch(error => this.onError(error));
+    this.recordWork(() => this.watchRecords());
+    this.ready = true;
+    // macOS drops events for a short time after a watcher starts, so look once more.
+    this.settling = setTimeout(() => { if (!this.closed) void this.refresh(); }, 1000);
+    if (this.pending.size || this.rescan) this.schedule();
+    return { root: this.root, name: path.basename(this.root), notes, folders, starred: this.readState().starred, trash: this.listTrash() };
+  }
+  async readNotes(files) {
     const notes = [];
     let next = 0;
     await Promise.all(Array.from({ length: 32 }, async () => {
@@ -236,14 +264,7 @@ export class FolderVault {
         } catch (error) { if (!gone(error)) notes.push(this.unreadable(rel, error)); }
       }
     }));
-    this.recordWork(() => this.markFirst(notes));
-    await this.attachRecords(notes).catch(error => this.onError(error));
-    this.recordWork(() => this.watchRecords());
-    this.ready = true;
-    // macOS drops events for a short time after a watcher starts, so look once more.
-    this.settling = setTimeout(() => { if (!this.closed) void this.refresh(); }, 1000);
-    if (this.pending.size || this.rescan) this.schedule();
-    return { root: this.root, name: path.basename(this.root), notes, folders, starred: this.readState().starred, trash: this.listTrash() };
+    return notes;
   }
 
   // ── Writing ──────────────────────────────────────────────────────────────
@@ -253,6 +274,7 @@ export class FolderVault {
    */
   save(rel, text, baseHash, record = null) {
     const full = this.file(rel);
+    if (this.hasDraft(rel)) return { busy: true };
     const current = this.readSettled(full, baseHash);
     if (!current) return { missing: true };
     const before = this.describe(rel, current.bytes, current.stat);
@@ -338,6 +360,7 @@ export class FolderVault {
     const target = (folder ? folder + '/' : '') + title + '.md';
     const to = this.file(target);
     if (target === rel) return { path: rel };
+    if (this.hasDraft(rel)) throw new Error(UNSAVED);
     if (folder) this.mkdir(folder);
     // On most disks a name that differs only in case or Unicode form is this very file. On others it can be another note.
     const there = fs.lstatSync(to, { bigint: true, throwIfNoEntry: false }), here = there && fs.lstatSync(from, { bigint: true, throwIfNoEntry: false });
@@ -384,6 +407,7 @@ export class FolderVault {
   outside(rel, file, { bytes, stat }) { return this.remember(rel, { ...file, earlier: Boolean(bytes?.length) && this.inHistory(bytes) }, stat); }
   /** Move a note to Folio's trash, unless it changed since the caller read it. `known` is the caller's record of it. */
   trash(rel, baseHash, known = null) {
+    if (this.hasDraft(rel)) throw new Error(UNSAVED);
     const current = this.readSettled(this.file(rel), baseHash);
     if (!current) return { missing: true };
     const file = this.describe(rel, current.bytes, current.stat);
@@ -527,9 +551,9 @@ export class FolderVault {
       if (this.rescan) this.schedule(); // Files may have arrived in a new folder before it was watched.
     }
     // A record may arrive before or after the text it describes.
-    const top = path.join(this.own, 'authorship'), touched = new Set([...change.changed, ...change.added].map(file => file.path));
+    const touched = new Set([...change.changed, ...change.added].map(file => file.path));
     if (recordNames.size || touched.size || everything) for (const rel of this.known.keys()) {
-      if (!touched.has(rel) && !(everything && this.records.has(rel)) && !(recordNames.size && recordNames.has(this.recordKey(top, rel)))) continue;
+      if (!touched.has(rel) && !(everything && this.records.has(rel)) && !(recordNames.size && recordNames.has(pathKey(this.recordName(rel).split(path.sep).join('/'))))) continue;
       this.recordWork(() => { const record = this.newRecord(rel); if (record) change.records.push({ path: rel, record }); });
     }
     for (const file of change.changed) this.recordWork(() => { const record = this.historyRecord(file.path, file.text); if (record) change.records.push({ path: file.path, record }); });

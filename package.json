@@ -12,6 +12,7 @@
     "dev": "vite",
     "dev:desktop": "node scripts/dev-desktop.mjs",
     "build": "vite build",
+    "build:obsidian": "vite build --config obsidian-plugin/vite.config.js",
     "preview": "vite preview",
     "start": "npm run dev:desktop",
     "start:static": "npm run build && node server.mjs",
