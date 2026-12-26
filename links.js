@@ -96,7 +96,7 @@ function linksInProperties(head) {
   for (const line of head.split('\n')) {
     if (!/^[ \t]*#/.test(line)) for (const value of line.matchAll(/(?<=(?:^[ \t]*|:[ \t]+|-[ \t]+|\[[ \t]*|,[ \t]*))(["'])(\[.*?[\])])\1(?=[ \t]*(?:[,\]]|$|#))/gs)) {
       const links = linksIn(value[2], 0), link = links.length === 1 && links[0], whole = link && (link.how === 'wiki' ? link.start === 2 && value[2].indexOf(']]') === value[2].length - 2 : value[2].endsWith(')'));
-      if (whole) { const by = at + value.index + 1; found.push({ ...link, start: by + link.start, end: by + link.end, from: by + link.from, to: by + link.to }); }
+      if (whole) { const by = at + value.index + 1; found.push({ ...link, address: value[1] === "'" ? link.address.replaceAll("''", "'") : link.address, quote: value[1], start: by + link.start, end: by + link.end, from: by + link.from, to: by + link.to }); }
     }
     at += line.length + 1;
   }
@@ -114,7 +114,13 @@ export function linksOf(note) {
   cache.set(note, { content, links }); return links;
 }
 
-const whole = note => (note.folder ? norm(note.folder) + '/' : '') + info(note).lowerTitle;
+/** Files that are not notes, by their paths, as an index like that of the notes. A file has its ending in the title. */
+export function fileIndex(paths) {
+  const titles = new Map();
+  for (const path of paths) { const whole = path.normalize('NFC'), at = whole.lastIndexOf('/'), file = { file: true, title: whole.slice(at + 1), folder: at < 0 ? '' : whole.slice(0, at) }, key = norm(file.title), list = titles.get(key); if (list) list.push(file); else titles.set(key, [file]); }
+  return { titles, aliases: new Map() };
+}
+const whole = note => (note.folder ? norm(note.folder) + '/' : '') + (note.file ? norm(note.title) : info(note).lowerTitle);
 /**
  * The note at `path`, by Obsidian's rule: `/` and `./`, `../` below a folder say exactly where. Otherwise the path from the
  * top comes first, then paths that end like this in the folder of `from` and below, then anywhere; the shortest wins.
@@ -179,45 +185,82 @@ function ways(path, note, from, beside) {
   else found.push(path.slice(0, path.lastIndexOf('/') + 1) + note.title.trim());
   return [...found, full, dotted, top];
 }
-/** The path as it stands in the address of a Markdown link. Letters are escaped only where the old address did so. */
+const code = sign => '%' + sign.charCodeAt(0).toString(16).toUpperCase();
+/**
+ * The path as it stands in the address of a Markdown link. Letters are escaped only where the old address did so.
+ * Obsidian does not read `& = + , ; @ $` as `%XX`, so they stay. `&copy;` would be another sign without the `\`.
+ */
 function escaped(path, raw, angle) {
-  if (angle) return path.replace(/[%#<>\\]/g, sign => encodeURIComponent(sign));
-  const letters = /%[89a-f][\da-f]/i.test(raw); return path.replace(letters ? /[^\w./~!*'-]/gu : /[\s%#<>()[\]\\|]/g, sign => '()'.includes(sign) ? '%' + sign.charCodeAt(0).toString(16) : encodeURIComponent(sign));
+  const letters = /%[89a-f][\da-f]/i.test(raw), signs = angle ? /[%<>\\]/g : letters ? /[^\w./~!*'&=+,;@$-]/gu : /[\s%<>()[\]\\|]/g;
+  return path.replace(signs, sign => '()'.includes(sign) ? code(sign) : encodeURIComponent(sign)).replace(/&(?=\w+;)/g, '\\&');
 }
-/** The text for the path of one link so that it leads to `goal`, or null when there is no way to write it. */
-function rewritten(link, raw, hit, goal, from, after, property, beside) {
-  const markdown = link.how === 'markdown', angle = raw.startsWith('<'), ending = /\.md$/i.test(hit.path) ? '.md' : '', list = hit.byAlias ? ways(goal.title, goal, from) : ways(hit.path, goal, from, beside);
-  for (const sure of [true, false]) for (const end of ending ? [ending] : ['', '.md']) for (const way of list) {
-    const path = way + end, text = markdown ? escaped(path, raw, angle) : path; if (property && text.includes(property) || !markdown && /\[\[|\]\]|\]$|[|\n]/.test(path)) continue;
-    const next = leadsTo(after, { how: link.how, address: text + (!markdown && hit.heading ? '#' + hit.heading : '') }, from, sure); if (next.note === goal && !next.byAlias && (markdown || next.heading === hit.heading)) return text;
+/** Signs that also mean emphasis, code or a formula. `_` between two Latin letters does not. */
+const PAIRS = [[/\*+/g, true], [/(?<![a-z\d])_+|_+(?![a-z\d])/gi, true], [/~~+/g, true], [/`+/g, true], [/==+/g, false], [/\$+/g, false], [/%%+/g, false]];
+/**
+ * `text` for the place of a link where such a pair may be open: `*글 [[a*b]]` is no link for Obsidian. In a Markdown
+ * address the sign can be escaped. Null if not. What the old address had already is not our doing.
+ */
+function unpaired(text, raw, content, links, link, begin) {
+  const risky = PAIRS.filter(([sign]) => text.search(sign) >= 0 && raw.search(sign) < 0); if (!risky.length || link.quote) return text;
+  let before = '', at = begin; for (const gap of content.slice(begin, link.from).matchAll(/\n[ \t]*(?=\n)/g)) at = begin + gap.index + gap[0].length;
+  for (const other of links) if (other.from >= at && other.to <= link.from) { before += content.slice(at, other.from) + ' '; at = other.to; }
+  before = (before + content.slice(at, link.from)).replace(/^[ \t>]*\*[ \t]/gm, '');
+  for (const [sign, can] of risky) if ((before.match(sign)?.length ?? 0) % 2) { if (!can || link.how !== 'markdown') return null; text = text.replace(sign, all => [...all].map(code).join('')); }
+  return text;
+}
+/** Is this place in a table? Then `|` in a link needs a `\`. */
+function inTable(content, at) {
+  if (content.slice(content.lastIndexOf('\n', at - 1) + 1, at).includes('|')) return true;
+  const start = content.lastIndexOf('\n\n', at) + 1, end = content.indexOf('\n\n', at);
+  return content.slice(start, end < 0 ? undefined : end).split('\n').some(line => /[|:]/.test(line) && /^[ \t>]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/.test(line));
+}
+/** The end of the path to `note` that says enough: `노트`, `속/노트`. For a folder above that cannot stand in a link. */
+const tails = note => { const parts = [...(note.folder ? note.folder.split('/') : []), note.title.trim()]; return parts.map((_part, i) => parts.slice(-1 - i).join('/')); };
+/**
+ * The text for the path of one link so that it leads to `goal`, or null when there is no way to write it: for Obsidian
+ * the path ends at a `#`, however it is written. `clear`: no other note may be as good for the address, as before.
+ */
+function rewritten(link, raw, hit, goal, from, after, beside, clear, fits) {
+  const markdown = link.how === 'markdown', angle = raw.startsWith('<'), ending = goal.file ? '' : /\.md$/i.test(hit.path) ? '.md' : '', list = hit.byAlias ? ways(goal.title, goal, from) : ways(hit.path, goal, from, beside);
+  for (const sure of clear ? [true] : [true, false]) for (const end of ending || goal.file ? [ending] : ['', '.md']) for (const way of sure ? [...list, ...tails(goal)] : list) {
+    const path = way + end; if (path.includes('#') || !markdown && /\[\[|\]\]|\]$|[|\n]/.test(path)) continue;
+    const plain = markdown ? escaped(path, raw, angle) : path, text = link.quote === '"' && /["\\]/.test(plain) || link.quote && markdown && /\\/.test(plain) ? null : fits(plain); if (text === null) continue;
+    const next = leadsTo(after, { how: link.how, address: markdown ? text.replaceAll('\\&', '&') : text + (hit.heading ? '#' + hit.heading : '') }, from, sure); if (next.note === goal && !next.byAlias && (markdown || next.heading === hit.heading)) return link.quote === "'" ? text.replaceAll("'", "''") : text;
   }
   return null;
 }
+/** Has this note a link that leads to no note, so that it may lead to another file? */
+export const pointsToFiles = (index, note) => linksOf(note).some(link => { const hit = leadsTo(index, link, note); return hit.path && (!hit.note || isFile(hit.path)); });
 /**
- * New contents for notes as `{ note, content, changes }`, so that each link still leads to the note it led to. `notes` have their old names and folders;
- * `moved` maps a note to `{ title, folder }`. Only the path in a link changes: style, heading and shown name stay.
+ * New contents for notes, so that each link still leads where it led: `{ changed: [{ note, content, changes }], left }`. `left` has the
+ * note of each link that no longer does because there is no way to write it. `notes` have their old names and folders; `moved` maps a
+ * note to `{ title, folder }`. Only the path in a link changes: style, heading and shown name stay.
+ * `files` is an index of other files, for the links in a note that moves. `read(index, link, note)` finds the notes by another rule than `leadsTo`.
  */
-export function retarget(notes, moved) {
-  const before = buildIndex(notes), now = new Map([...moved].map(([note, place]) => [note, { ...note, title: place.title ?? note.title, folder: place.folder ?? note.folder }])), after = buildIndex(notes.map(note => now.get(note) ?? note)), changed = [];
-  const names = moved.size > 20 ? null : [...new Set([...now].flatMap(pair => pair.map(note => norm(note.title))))];
+export function retarget(notes, moved, { files = null, read = null } = {}) {
+  const before = buildIndex(notes), now = new Map([...moved].map(([note, place]) => [note, { ...note, title: place.title ?? note.title, folder: place.folder ?? note.folder }])), after = buildIndex(notes.map(note => now.get(note) ?? note)), changed = [], left = [];
+  const names = read || moved.size > 20 ? null : [...new Set([...now].flatMap(pair => pair.map(note => norm(note.title))))];
   for (const item of notes) {
-    const from = now.get(item) ?? item, away = from.folder !== item.folder, { content } = item, changes = [];
-    for (const link of linksOf(item)) {
+    const from = now.get(item) ?? item, away = from.folder !== item.folder, { content } = item, links = linksOf(item), changes = [];
+    for (const link of links) {
       if (names && !away && !names.some(name => told(link).includes(name))) continue;
-      const hit = leadsTo(before, link, item); if (!hit.note || !hit.path) continue;
-      const goal = now.get(hit.note) ?? hit.note, clear = leadsTo(before, link, item, true).note === hit.note, next = leadsTo(after, link, from, clear), beside = link.how === 'markdown' && isBeside(hit.path, hit.note, item); if (next.note === goal && (!beside || isBeside(hit.path, goal, from)) && next.heading === hit.heading && (hit.byAlias || goal.title === hit.note.title)) continue;
-      const raw = content.slice(link.start, link.end), angle = raw.startsWith('<'), start = link.start + (link.how === 'markdown' ? Number(angle) : raw.length - raw.trimStart().length), cross = link.how === 'markdown' ? raw.indexOf('#') : -1;
-      const end = link.how !== 'markdown' ? start + hit.path.length : cross >= 0 ? link.start + cross : link.end - Number(angle), property = link.start < info(item).front.length ? content[link.from - 1] : '';
-      const text = rewritten(link, raw, hit, goal, from, after, property, beside); if (text === null) continue;
-      const shown = hit.byAlias && content[link.end] === ']' ? (/^[^\n]*\|/.test(content.slice(content.lastIndexOf('\n', link.start) + 1, link.from)) ? '\\|' : '|') + hit.path : '';
-      changes.push({ from: start, to: end, insert: text }); if (shown) changes.push({ from: link.end, to: link.end, insert: shown });
+      let hit = (read ?? leadsTo)(before, link, item), then = after; const file = away && files && leadsTo(files, link, item); if (file?.note && file.path && (!hit.note || isFile(file.path))) { hit = file; then = files; }
+      if (!hit.note || !hit.path) continue;
+      const goal = now.get(hit.note) ?? hit.note, clear = Boolean(read) || leadsTo(then === files ? files : before, link, item, true).note === hit.note, next = leadsTo(then, link, from, clear), beside = link.how === 'markdown' && isBeside(hit.path, hit.note, item), leads = next.note === goal && next.heading === hit.heading;
+      if (leads && (!beside || isBeside(hit.path, goal, from)) && (hit.byAlias || goal.title === hit.note.title)) continue;
+      const raw = content.slice(link.start, link.end), markdown = link.how === 'markdown', angle = raw.startsWith('<'), start = link.start + (markdown ? Number(angle) : raw.length - raw.trimStart().length), cross = markdown ? raw.indexOf('#') : -1, quoted = text => link.quote === "'" ? text.replaceAll("'", "''") : text;
+      const end = !markdown ? start + quoted(hit.path).length : cross >= 0 ? link.start + cross : link.end - Number(angle);
+      const text = rewritten(link, raw, hit, goal, from, then, beside, clear, text => unpaired(text, raw, content, links, link, info(item).front.length)); if (text === null) { if (!leads) left.push(item); continue; }
+      const shown = hit.byAlias && content[link.end] === ']' ? (!link.quote && inTable(content, link.from) ? '\\|' : '|') + quoted(hit.path) : '';
+      changes.push({ from: start, to: end, insert: text }); if (shown) changes.push({ from: link.end, to: link.end, insert: shown, like: { from: start, to: end } });
     }
-    if (changes.length) changed.push({ note: item, changes, content: changes.reduceRight((all, { from, to, insert }) => all.slice(0, from) + insert + all.slice(to), content) });
+    if (changes.length) changed.push({ note: item, changes, content: applied(content, changes) });
   }
-  return changed;
+  return { changed, left };
 }
+export const applied = (content, changes) => changes.reduceRight((all, { from, to, insert }) => all.slice(0, from) + insert + all.slice(to), content);
 /** The same for one note that has already been renamed or moved. `old` is `{ title, folder }` from before. */
-export function followNote(notes, note, old) {
-  const before = { ...note, ...old };
-  return retarget(notes.map(item => item === note ? before : item), new Map([[before, { title: note.title, folder: note.folder }]])).map(change => change.note === before ? { ...change, note } : change);
+export function followNote(notes, note, old, options) {
+  const before = { ...note, ...old }, back = item => item === before ? note : item, { changed, left } = retarget(notes.map(item => item === note ? before : item), new Map([[before, { title: note.title, folder: note.folder }]]), options);
+  return { changed: changed.map(change => ({ ...change, note: back(change.note) })), left: left.map(back) };
 }

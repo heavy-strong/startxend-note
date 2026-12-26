@@ -17,6 +17,9 @@ export function applyEdit(view, changes, source, { selection, undo = true } = {}
   view.dispatch({ changes, selection, annotations: [origin.of(source), Transaction.addToHistory.of(undo)], scrollIntoView: Boolean(selection) });
 }
 
+/** A change that is not a step to undo: undo takes back what was typed and leaves this as it is. */
+export const fromOutside = (changes, value) => ({ changes, effects: setMarks.of(value), annotations: [origin.of({ kind: 'external' }), Transaction.addToHistory.of(false)] });
+
 /** Where writing starts: below the properties. Text in front of them would turn them into plain text. */
 export const bodyStart = text => frontmatter(text).length;
 /** At the very end of a note that is only properties, text needs a line of its own first. */
@@ -172,14 +175,11 @@ export function createEditor(parent, { onChange, onOpenLink, suggest, onPaste, o
       if (!same(now.parts, parts, ['from', 'to']) || !same(now.pieces, pieces, ['from', 'to', 'mark', 'state', 'about'])) view.dispatch({ effects: setLayer.of({ parts, pieces }) });
     },
     setReadOnly(value) { if (value !== readOnly) { readOnly = value; view.dispatch({ effects: editable.reconfigure(value ? locked : []) }); } },
-    /** Bring in text from another program. The caret, selection and own undo steps stay where they are. */
-    external(text, value) {
-      const changes = edits(api.text, text);
-      if (changes.length || value !== view.state.field(marks)) view.dispatch({ changes, effects: setMarks.of(value), annotations: [origin.of({ kind: 'external' }), Transaction.addToHistory.of(false)] });
+    /** Bring in text from another program, or new addresses of links after a rename. The caret, selection and own undo steps stay where they are. */
+    external(text, value, changes = edits(api.text, text)) {
+      if (changes.length || value !== view.state.field(marks)) view.dispatch(fromOutside(changes, value));
     },
     get marks() { return view.state.field(marks); },
-    /** Change the whole text in small steps, for example after a rename. */
-    rewrite(text, kind, changes = edits(api.text, text)) { if (changes.length) applyEdit(view, changes, { kind }); },
     /** `source` is `{ kind, runs, origins }` or only the kind. */
     replace(from, to, insert, source, selection) { api.change({ from, to, insert }, source, selection); },
     change(changes, source, selection) { if (readOnly) return; view.focus(); applyEdit(view, changes, typeof source === 'string' ? { kind: source } : source, { selection: selection && EditorSelection.range(...selection) }); },

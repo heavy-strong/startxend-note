@@ -49,14 +49,14 @@ test('Markdown links and links in properties are backlinks', () => {
 /** Moves `from` to `to` in a folder of these notes and returns what changed, `{ path: content }` with the new paths. */
 function move(files, from, to) {
   const notes = Object.entries(files).map(([path, content]) => note(path, content)), one = notes.find(item => item.id === from), at = to.lastIndexOf('/'), old = { title: one.title, folder: one.folder }; one.title = to.slice(at + 1); one.folder = at < 0 ? '' : to.slice(0, at);
-  return Object.fromEntries(followNote(notes, one, old).map(({ note: item, content }) => [item === one ? to : item.id, content]));
+  return Object.fromEntries(followNote(notes, one, old).changed.map(({ note: item, content }) => [item === one ? to : item.id, content]));
 }
 test('a rename changes only the address in links of every form', () => {
   assert.deepEqual(move({ '폴더/옛 글': '[[옛 글]] [나](옛%20글.md)', '글': '---\n관련: "[[폴더/옛 글|이름]]"\n또: \'[ㄱ](폴더/옛%20글.md)\'\n---\n[a **b**](폴더/옛%20글.md#제목%20하나 "설명") [글](<폴더/옛 글.md#제목>) [글](/폴더/옛%20글) ![글](./폴더/옛%20글.md) `[글](폴더/옛%20글.md)` [글](https://a.b/옛%20글.md)\n| [[옛 글\\|이름]] | [[ 옛 글#제목 ]] |', '폴더/속/글': '[글](../옛%20글.md) [글](%EC%98%9B%20%EA%B8%80.md) ![[옛 글#제목]] [[폴더/옛 글.md]] [[옛 글 둘]]' }, '폴더/옛 글', '폴더/새 이름 (둘)'), {
     '폴더/새 이름 (둘)': '[[새 이름 (둘)]] [나](새%20이름%20%28둘%29.md)', '글': '---\n관련: "[[폴더/새 이름 (둘)|이름]]"\n또: \'[ㄱ](폴더/새%20이름%20%28둘%29.md)\'\n---\n[a **b**](폴더/새%20이름%20%28둘%29.md#제목%20하나 "설명") [글](<폴더/새 이름 (둘).md#제목>) [글](/폴더/새%20이름%20%28둘%29) ![글](./폴더/새%20이름%20%28둘%29.md) `[글](폴더/옛%20글.md)` [글](https://a.b/옛%20글.md)\n| [[새 이름 (둘)\\|이름]] | [[ 새 이름 (둘)#제목 ]] |', '폴더/속/글': '[글](../새%20이름%20%28둘%29.md) [글](%EC%83%88%20%EC%9D%B4%EB%A6%84%20%28%EB%91%98%29.md) ![[새 이름 (둘)#제목]] [[폴더/새 이름 (둘).md]] [[옛 글 둘]]' });
 });
 test('a changed address keeps the kind of the link it stands in', () => {
-  const content = '내 글 [글](옛.md) AI [글](옛.md)', target = note('새 이름'), from = note('글', content), [change] = followNote([target, from], target, { title: '옛' }), at = content.indexOf('AI');
+  const content = '내 글 [글](옛.md) AI [글](옛.md)', target = note('새 이름'), from = note('글', content), { changed: [change] } = followNote([target, from], target, { title: '옛' }), at = content.indexOf('AI');
   assert.deepEqual(follow({ runs: [[at, 'm'], [content.length - at, 'a']], origins: {} }, content, change.content, { inherit: true, changes: change.changes }).runs, [[change.content.indexOf('AI'), 'm'], [change.content.length - change.content.indexOf('AI'), 'a']]);
 });
 test('a note that moves: links to it, and the relative links in it', () => {
@@ -69,7 +69,7 @@ test('a name that another note gets does not take its links along', () => {
   assert.deepEqual(move({ 'a/노트': '---\naliases: 별명\n---\n', '글': '[[별명]] [[별명|x]]\n| [[별명]] |', '메모': '' }, '메모', '별명'), { '글': '[[노트|별명]] [[노트|x]]\n| [[노트\\|별명]] |' });
   assert.deepEqual(move({ '글': '[[새것]] [새것](새것.md)', '메모': '' }, '메모', '새것'), {}); // Led nowhere: now they lead to it.
 });
-test('many notes at once keep their links, too', () => { const notes = [note('a/x', '[[y]] [[a/z]]'), note('a/y', '[x](x.md)'), note('a/z')]; assert.deepEqual(retarget(notes, new Map([[notes[0], { title: 'y', folder: 'b' }], [notes[1], { title: 'x', folder: 'a' }]])).map(change => change.content), ['[[x]] [[a/z]]', '[x](../b/y.md)']); });
+test('many notes at once keep their links, too', () => { const notes = [note('a/x', '[[y]] [[a/z]]'), note('a/y', '[x](x.md)'), note('a/z')]; assert.deepEqual(retarget(notes, new Map([[notes[0], { title: 'y', folder: 'b' }], [notes[1], { title: 'x', folder: 'a' }]])).changed.map(change => change.content), ['[[x]] [[a/z]]', '[x](../b/y.md)']); });
 test('500 renames and moves: every link still leads to the same note', () => {
   let s = 77; const r = n => (s = s * 16807 % 2147483647) % n, one = list => list[r(list.length)], folders = ['', 'a', 'a/b', 'a/b/c', 'q1', 'q2', 'q1/r', '한글 폴더', '한글 폴더/속', 'Aa'], names = ['노트', '같음', '노트 둘', '한글', '한글 이름', 'Same', 'same', 'v1.2', 'Node.js', '괄호 (하나)', '100%', "아이's", 'name.md', 'name', '[아님', 'R', 'r2', '긴 이름의 노트', 'a', 'www.a.kr', '별명'], notes = [], key = (folder, title) => norm(folder + '/' + title);
   const free = (folder, title) => !notes.some(item => key(item.folder, item.title) === key(folder, title)); for (let i = 0; notes.length < 60; i++) { const folder = one(folders), title = one(names) + (r(3) ? '' : ' ' + i); if (free(folder, title)) notes.push(note((folder && folder + '/') + title, i % 9 ? '' : `---\naliases: [별명 ${i}]\n---\n`)); }
@@ -78,7 +78,7 @@ test('500 renames and moves: every link still leads to the same note', () => {
   const where = () => { const index = buildIndex(notes); return new Map(notes.map(item => [item, linksOf(item).map(link => leadsTo(index, link, item)).map(hit => [hit.note, hit.heading])])); }, bare = text => text.replace(/\]\((?:<[^>]*>|[^)\s]*)/g, '](').replace(/\[\[[^\]|\\]*/g, '[['); let written = 0, before = where();
   for (let step = 0; step < 500; step++) {
     const item = one(notes), title = r(3) ? one(names) + (r(2) ? '' : ' ' + step) : item.title, folder = r(3) ? item.folder : one(folders); if (!free(folder, title) || /\[/.test(title) && title !== item.title) continue;
-    const old = { title: item.title, folder: item.folder }; Object.assign(item, { title, folder }); for (const { note: changed, content } of followNote(notes, item, old)) { assert.equal(bare(content), bare(changed.content)); changed.content = content; written++; }
+    const old = { title: item.title, folder: item.folder }; Object.assign(item, { title, folder }); for (const { note: changed, content } of followNote(notes, item, old).changed) { assert.equal(bare(content), bare(changed.content)); changed.content = content; written++; }
     const after = where(); for (const [at, links] of before) links.forEach(([goal, heading], i) => { const [now, part] = after.get(at)[i]; if (goal && !goal.title.startsWith('[')) assert.ok(now === goal && part === heading, `${step}: ${at.id} link ${i}: ${linksOf(at)[i].address} to ${goal.title} in ${goal.folder}, now ${now?.title} in ${now?.folder}`); }); before = after;
   }
   assert.ok(written > 500, String(written));

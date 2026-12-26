@@ -5,6 +5,8 @@ import { changesBetween, distance, merge3 } from './shared/merge.js';
 import { holds, mergeGrowth, quickHash, readGrowth } from './shared/growth.js';
 import { invalidTitle, pathKey } from './shared/names.js';
 import { belongs, isOther, mayBelong } from './growth.js';
+import { applied, fileIndex, pointsToFiles, retarget } from './links.js';
+import { buildIndex } from './notes.js';
 
 const SAVE_DELAY = 400, MAX_DELAY = 2000, RETRY = 5000, RECORD_RETRY = 30_000;
 const RECENT = 10_000;      // How long an older version may still be what another app started from.
@@ -18,13 +20,15 @@ const removes = (from, to) => changesBetween(from, to).some(change => change.to 
 export class NoteStore {
   /**
    * `on.text(note, text)` – a note changed from outside; `on.list()` – notes came or went;
+   * `on.links(note, changes)` – addresses in it follow a note that was renamed or moved;
    * `on.marks(note)` – only the authorship changed; `on.status(kind, error)`; `on.notice(message)`;
    * `on.settled(note)` – false while the page cannot take a change to the properties.
    */
   constructor(bridge, on = {}, { now = Date.now, journal = null } = {}) {
     this.bridge = bridge; this.now = now; this.journal = journal;
-    this.on = { text() {}, marks() {}, growth() {}, settled: () => true, list() {}, status() {}, notice() {}, ...on };
+    this.on = { text() {}, links() {}, marks() {}, growth() {}, settled: () => true, list() {}, status() {}, notice() {}, ...on };
     this.notes = []; this.folders = []; this.records = new Map(); this.queue = Promise.resolve(); this.count = 0;
+    this.steps = []; this.moves = 0; // renames whose links are not all in the files yet, and how many wait in the queue
     this.kept = []; // journal entries that could not be brought back yet
     this.patience = PATIENCE;
     this.recordRetry = RECORD_RETRY; this.recordTimer = null; // records that could not be written
@@ -51,9 +55,19 @@ export class NoteStore {
     const starred = new Set(vault.starred.map(pathKey));
     for (const file of vault.notes) this.add(file).star = starred.has(pathKey(file.path));
     for (const item of vault.trash) this.add(item, { deleted: true });
-    const count = await this.recover();
+    if (vault.links) this.finishLinks(vault.links); // First: a draft with the same new addresses is no conflict then.
+    const count = await this.recover(); if (vault.links) await this.enqueue(() => this.saveDirty()).catch(() => {});
     await this.checkGrowth(); await this.findGrowth(); this.refreshGrowth();
     return count;
+  }
+  /** The rest of the renames during which the app was stopped, in their order. Only where the text is still the one they were made for. */
+  finishLinks(steps) {
+    this.steps = Array.isArray(steps) ? steps : [{}]; const done = this.steps.filter((step, i) => Array.isArray(step.links) && (i < steps.length - 1 || this.exactly(step.to) && !this.exactly(step.from)));
+    done.forEach(({ links }, i) => { for (const { path, print, changes } of links) { const note = this.exactly(done.slice(i + 1).reduce((now, step) => now === step.from ? step.to : now, path)); if (note && !note.readonly && quickHash(note.content) === print) { const { updated } = note; this.relink(note, changes); note.updated = updated; } } });
+  }
+  /** New addresses in a note, all at once. They are as much 내 글 as the old ones were. */
+  relink(note, changes) {
+    const text = applied(note.content, changes); this.edit(note, text, follow(this.marksOf(note), note.content, text, { inherit: true, changes })); this.on.links(note, changes);
   }
   /** Edits that a crash or a failed save kept from the disk. */
   async recover() {
@@ -270,14 +284,16 @@ export class NoteStore {
       await new Promise(resolve => setTimeout(resolve, 100));
     }
   }
-  /** Returns how many notes have to wait because another program has unsaved text for them. */
-  async saveDirty() {
+  /** Returns how many notes have to wait because another program has unsaved text for them. With `moving`, another rename goes first. */
+  async saveDirty({ moving = false } = {}) {
     const failed = new Map(), waiting = new Set(); // One note that cannot be written must not hold back the others.
     for (let dirty; (dirty = this.notes.filter(note => this.isUnsaved(note) && !failed.has(note) && !waiting.has(note))).length;) {
+      for (const note of dirty) if (this.isDirty(note)) this.updateProperty(note); // First, or a draft from the journal differs from the file that already holds it.
       this.writeJournal();
-      for (const note of dirty) try { if (await this.saveNote(note) === 'busy') waiting.add(note); } catch (error) { failed.set(note, error); }
+      for (const note of dirty) if (moving && this.moves) return this.schedule(0); else try { if (await this.saveNote(note) === 'busy') waiting.add(note); } catch (error) { failed.set(note, error); }
     }
     if (!failed.size && waiting.size) { this.writeJournal(); this.stopTimers(); this.timer = setTimeout(() => this.schedule(0), 300); return waiting.size; }
+    if (!failed.size && this.steps.length) { this.steps = []; await this.bridge.linked?.(); }
     if (!failed.size) { this.settleJournal(); this.on.status('saved'); return 0; }
     this.writeJournal();
     const [[note, cause]] = failed;
@@ -486,19 +502,36 @@ export class NoteStore {
   create(folder, title, text = '', { created, updated } = {}, marks = declared(text)) {
     return this.enqueue(async () => { const note = this.addWith(await this.bridge.create(folder, title, text, { created, updated, record: text ? toRecord(marks, text) : undefined }), marks); if (this.record(note).blocked) this.settleJournal(); this.on.list(); return note; });
   }
-  /** Rename and/or move. Pass null to keep either part. */
-  move(note, { title = null, folder = null }) {
-    return this.enqueue(async () => {
-      this.requireFree(note);
-      if (title !== null && invalidTitle(title)) throw new Error('제목은 비울 수 없고 \\ / : * ? " < > | 문자를 쓸 수 없습니다.');
-      if (await this.saveNote(note) === 'busy') throw new Error('다른 앱에 저장하지 않은 글이 있는 노트입니다. 잠시 후 다시 시도해 주세요.');
-      await this.saveGrowth(note);
-      const result = await this.bridge.move(note.path, folder ?? note.folder, title?.trim().normalize('NFC') ?? undefined);
-      if (result.recordFailed) { this.marksOf(note); this.recordResult(note, result); }
-      const star = note.star; this.place(note, result.path); this.settleJournal();
-      if (star) await this.saveStars();
-      this.on.list();
-    });
+  /**
+   * Rename and/or move. Pass null to keep either part. Links to the note, and those in it, lead where they led: `{ changed, left, unread }`
+   * says in how many notes they were changed, which notes have one that could not be, and whether links to files were left because the
+   * list of files could not be read. Old and new name are compared here, in the queue, so that each link is changed once for each change.
+   */
+  move(note, place) {
+    // The caller goes on as soon as everything is right in memory. Writing the other notes comes before any other work on the files.
+    this.moves++;
+    return new Promise((resolve, reject) => { this.enqueue(async () => { this.moves--; const done = await this.moveNow(note, place); resolve(done); if (done.changed) { this.stopTimers(); await this.saveDirty({ moving: true }).catch(() => {}); } }).catch(reject); });
+  }
+  async moveNow(note, { title = null, folder = null }) {
+    if (title !== null && invalidTitle(title)) throw new Error('제목은 비울 수 없고 \\ / : * ? " < > | 문자를 쓸 수 없습니다.');
+    const next = { title: title?.trim().normalize('NFC') ?? note.title, folder: folder ?? note.folder };
+    if (next.title === note.title && next.folder === note.folder) return { changed: 0, left: [], unread: false };
+    this.requireFree(note);
+    if (await this.saveNote(note) === 'busy') throw new Error('다른 앱에 저장하지 않은 글이 있는 노트입니다. 잠시 후 다시 시도해 주세요.');
+    await this.saveGrowth(note);
+    const live = () => this.notes.filter(item => !item.deleted); let files = null, unread = false;
+    if (next.folder !== note.folder && this.bridge.others && pointsToFiles(buildIndex(live()), note)) try { files = fileIndex(await this.bridge.others()); } catch { unread = true; }
+    const plan = () => { const notes = live(); return { texts: notes.map(item => item.content), notes, ...retarget(notes, new Map([[note, next]]), { files }) }; };
+    let links = plan(); const path = (next.folder && next.folder + '/') + next.title + '.md';
+    const step = { from: note.path, to: path, links: links.changed.map(({ note: item, changes }) => ({ path: item === note ? path : item.path, print: quickHash(item.content), changes })) }, steps = step.links.length || this.steps.length ? [...this.steps, step] : undefined;
+    const result = await this.bridge.move(note.path, next.folder, title === null ? undefined : next.title, steps);
+    if (links.notes.some((item, i) => item.content !== links.texts[i])) links = plan(); // Somebody went on typing.
+    if (result.recordFailed) { this.marksOf(note); this.recordResult(note, result); }
+    this.place(note, result.path); if (steps) this.steps = steps;
+    if (links.changed.length) { for (const { note: item, changes } of links.changed) this.relink(item, changes); } else this.settleJournal();
+    if (note.star) await this.saveStars();
+    this.on.list();
+    return { changed: links.changed.length, left: links.left, unread };
   }
   mkdir(folder) { return this.enqueue(async () => { await this.bridge.mkdir(folder); if (!this.folders.includes(folder)) this.folders.push(folder); this.on.list(); }); }
   star(note) { note.star = !note.star; return this.enqueue(() => this.saveStars()); }

@@ -13,7 +13,7 @@ export async function openStore(t, root, { journal } = {}) {
   const errors = [], notices = [], texts = [];
   const vault = new FolderVault(root, { onChange: change => send(change), onError: error => errors.push(error) });
   const bridge = { onChange: fn => { send = fn; } };
-  for (const name of ['open', 'save', 'saveRecord', 'saveGrowth', 'adoptGrowth', 'asideGrowth', 'create', 'move', 'mkdir', 'trash', 'restore', 'purge', 'setStarred']) bridge[name] = async (...args) => structuredClone(await vault[name](...args));
+  for (const name of ['open', 'save', 'saveRecord', 'saveGrowth', 'adoptGrowth', 'asideGrowth', 'create', 'move', 'linked', 'others', 'mkdir', 'trash', 'restore', 'purge', 'setStarred']) bridge[name] = async (...args) => structuredClone(await vault[name](...args));
   const store = new NoteStore(bridge, { notice: text => notices.push(text), text: (note, text) => texts.push([note.path, text]) }, { journal });
   const recovered = await store.load();
   t.after(() => { store.stopTimers(); clearTimeout(store.missedTimer); clearTimeout(store.recordTimer); clearTimeout(store.growthTimer); store.schedule = () => {}; return vault.close(); }); // Otherwise it keeps trying to save into the deleted folder.

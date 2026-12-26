@@ -308,6 +308,19 @@ export class FolderVault {
     await walk(this.root, '');
     return { files: files.sort(), folders: folders.sort() };
   }
+  /** Paths of everything that is not a note: pictures, PDF, tables. Asked for only when a note with links to files moves. */
+  async others() {
+    const found = [];
+    const walk = async (dir, prefix) => {
+      let entries;
+      try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch (error) { if (prefix && (gone(error) || error.code === 'EACCES')) return; throw error; }
+      await Promise.all(entries.map(async entry => {
+        if (entry.name.startsWith('.')) return;
+        if (entry.isDirectory()) await walk(path.join(dir, entry.name), prefix + entry.name + '/'); else if (entry.isFile() && !/\.md$/i.test(entry.name)) found.push(prefix + entry.name);
+      }));
+    };
+    await walk(this.root, ''); return found.sort();
+  }
   async open() {
     this.checkOwn();
     this.cleanTemp();
@@ -323,7 +336,7 @@ export class FolderVault {
     // macOS drops events for a short time after a watcher starts, so look once more.
     this.settling = setTimeout(() => { if (!this.closed) void this.refresh(); }, 1000);
     if (this.pending.size || this.rescan) this.schedule();
-    return { root: this.root, name: path.basename(this.root), notes, folders, starred: this.readState().starred, trash: this.listTrash(), lostGrowth };
+    return { root: this.root, name: path.basename(this.root), notes, folders, starred: this.readState().starred, trash: this.listTrash(), lostGrowth, links: this.readJson(path.join(this.own, 'links.json'))?.value };
   }
   async readNotes(files) {
     const notes = [];
@@ -430,7 +443,8 @@ export class FolderVault {
     fs.mkdirSync(this.inside(folder), { recursive: true });
   }
   /** Rename or move. Fails instead of replacing another note. */
-  move(rel, folder, title = null) {
+  /** `steps`: what this and the renames just before change in other notes. Kept in `.folio/links.json` until `linked()`, so that it can still be done if the app is stopped in between. */
+  move(rel, folder, title = null, steps = null) {
     const from = this.file(rel);
     title ??= path.basename(rel).replace(/\.md$/i, ''); // Keep the exact stored name.
     const target = (folder ? folder + '/' : '') + title + '.md';
@@ -438,11 +452,12 @@ export class FolderVault {
     if (target === rel) return { path: rel };
     if (this.hasDraft(rel)) throw new Error(UNSAVED);
     if (folder) this.mkdir(folder);
+    const keep = list => this.recordWork(() => { if (list.length) this.writeJson(path.join(this.own, 'links.json'), list); else this.linked(); }); if (steps) keep(steps);
     // On most disks a name that differs only in case or Unicode form is this very file. On others it can be another note.
     const there = fs.lstatSync(to, { bigint: true, throwIfNoEntry: false }), here = there && fs.lstatSync(from, { bigint: true, throwIfNoEntry: false });
     if (here && there.ino === here.ino && there.dev === here.dev && pathKey(target) === pathKey(rel)) fs.renameSync(from, to);
     else {
-      try { moveNew(from, to); } catch (error) { throw error.code === 'EEXIST' ? new Error('같은 이름의 노트가 이미 있습니다.') : gone(error) ? new Error('파일을 찾을 수 없습니다.') : error; }
+      try { moveNew(from, to); } catch (error) { if (steps) keep(steps.slice(0, -1)); throw error.code === 'EEXIST' ? new Error('같은 이름의 노트가 이미 있습니다.') : gone(error) ? new Error('파일을 찾을 수 없습니다.') : error; }
     }
     const known = this.known.get(rel);
     this.known.delete(rel);
@@ -450,6 +465,8 @@ export class FolderVault {
     this.recordWork(() => this.moveGrowth(rel, target));
     return { path: target, ...this.recordWork(() => this.moveRecord(rel, target)) };
   }
+
+  linked() { this.recordWork(() => { fs.rmSync(path.join(this.own, 'links.json'), { force: true }); }); }
 
   // ── History, trash, stars ────────────────────────────────────────────────
   /** The version before the first change of each day. */

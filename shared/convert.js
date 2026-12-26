@@ -1,5 +1,5 @@
-import { retarget } from '../links.js';
-import { frontmatter } from '../notes.js';
+import { leadsTo, retarget } from '../links.js';
+import { frontmatter, norm } from '../notes.js';
 import { pathKey, safeFolder, safeName } from './names.js';
 
 const quote = tag => /^[\p{L}\p{N}_/-]+$/u.test(tag) && /\D/.test(tag) ? tag : JSON.stringify(tag);
@@ -32,6 +32,15 @@ export function addTags(content, tags) {
 
 /** Half an emoji cannot be stored in a file, and a byte order mark at the start would vanish. */
 const clean = text => text.toWellFormed();
+/** Where `[[target]]` led in the app that wrote these notes: a title in any folder, first in the folder of the note, then the one with the fewest folders above. */
+function ledTo(index, link, from) {
+  if (link.how !== 'wiki') return leadsTo(index, link, from); // These were no links to notes then.
+  const target = link.address.trim(), at = index.titles.has(norm(target)) ? -1 : target.indexOf('#'), path = (at < 0 ? target : target.slice(0, at)).trim(), heading = at < 0 ? '' : target.slice(at + 1).split('#').at(-1).trim(), clean = norm(path).replace(/\.md$/, '');
+  let found = index.titles.get(clean); const cut = clean.lastIndexOf('/');
+  if (!found && cut >= 0) found = index.titles.get(clean.slice(cut + 1).trim())?.filter(note => ('/' + norm(note.folder)).endsWith('/' + clean.slice(0, cut).replace(/^\/+/, '')));
+  const byAlias = !found?.length, rank = note => note.folder === from.folder ? 0 : 1 + note.folder.split('/').length;
+  return { note: (byAlias ? index.aliases.get(clean) ?? [] : found).reduce((best, note) => !best || rank(note) < rank(best) ? note : best, null), path, heading, byAlias };
+}
 /** The files a JSON vault becomes. Nothing is dropped: trashed notes are listed separately. */
 export function planConversion(vault) {
   let cleaned = 0, renamed = 0;
@@ -50,10 +59,10 @@ export function planConversion(vault) {
     if (title !== note.title.normalize('NFC').trim()) renamed++;
     if (title !== note.title || folder !== note.folder) moved.set(note, { title, folder });
   }
-  // All links are resolved against the old names at once: one index instead of one per renamed note.
+  // All links are read by the rule of the old app, with the old names, and written for the one of now.
   const live = notes.filter(note => !note.deleted);
-  const changes = retarget(live, new Map([...moved].filter(([note]) => !note.deleted)));
-  for (const { note, content } of changes) note.content = content;
+  const { changed } = retarget(live, new Map([...moved].filter(([note]) => !note.deleted)), { read: ledTo });
+  for (const { note, content } of changed) note.content = content;
   for (const [note, place] of moved) Object.assign(note, place);
   const file = note => ({ path: (note.folder ? note.folder + '/' : '') + note.title + '.md', text: addTags(note.content, note.tags), created: note.created, updated: note.updated, star: Boolean(note.star) });
   return { files: live.map(file), trash: notes.filter(note => note.deleted).map(file), folders: [...new Set(vault.folders.map(folder => safeFolder(clean(folder))).filter(Boolean))], renamed, cleaned };

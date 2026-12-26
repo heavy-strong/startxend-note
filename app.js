@@ -2,7 +2,7 @@ import { localDay, validateVault } from './core.js';
 import { editedSentences, follow, kindOf, LABELS, onlyKind, originOf, percentages, sentences, shares } from './authorship/core.js';
 import { answerPaste, confirmMine, correctOrigin, updateOrigin } from './authorship/extension.js';
 import { escapeHTML as esc, markdown } from './markdown.js';
-import { backlinks, followNote, leadsTo } from './links.js';
+import { backlinks, leadsTo } from './links.js';
 import { buildIndex, dailyTemplate, folderTree, frontmatter, hasTag, inFolder, info, linkable, norm, search as searchNotes, snippet, templateChanges, templates } from './notes.js';
 import { createEditor, format } from './editor.js';
 import { createGraph } from './graph-view.js';
@@ -34,6 +34,7 @@ let index = buildIndex([]);
 const told = []; // Messages while the notes are opened; one toast shows them all.
 const store = new NoteStore(bridge, {
   text(note, text) { if (note.id === currentId && $('#editor-dialog').open) showExternal(note, text); else refreshSoon(); },
+  links(note, changes) { if (note.id === currentId && $('#editor-dialog').open) { editor.external(note.content, store.marksOf(note), changes); schedulePreview(); } },
   marks(note) { if (note.id === currentId && $('#editor-dialog').open) { editor.external(note.content, store.marksOf(note)); schedulePreview(); } },
   // Moving the text under a syllable that is being composed would break it.
   settled: note => note.id !== currentId || !$('#editor-dialog').open || (!editor.view.composing && editor.text === note.content),
@@ -127,7 +128,7 @@ function refreshSide() {
 }
 function showPlace() {
   const note = current(); if (!note) return;
-  if (document.activeElement !== $('#note-title')) $('#note-title').value = note.title;
+  if (document.activeElement !== $('#note-title')) $('#note-title').value = titleOf(note);
   $('#note-folder').innerHTML = ['', ...folderTree(store, active()).map(f => f.path)].map(f => `<option value="${esc(f)}">${esc(f || '미분류')}</option>`).join(''); $('#note-folder').value = note.folder;
   $('#editor-path').textContent = note.folder || '미분류'; $('#editor-star').textContent = note.star ? '★' : '☆';
 }
@@ -170,23 +171,32 @@ async function openLink(address, { how, from = current() } = {}) {
   await createNote(hit.title, '', folder);
 }
 function showLine(line) { if (mode() !== 'edit') $('#heading-' + line)?.scrollIntoView({ behavior: 'smooth' }); if (mode() !== 'preview') editor.showLine(line); }
-/** After a note got another name or folder: links to it, and the links in it, lead where they led before. */
-function followLinks(note, old) {
-  const changed = followNote(active(), note, old); if (!changed.length) return;
-  if (old.title !== undefined && !linkable(note.title)) return toast('제목에 [ ] | # ^ 문자가 있어 다른 노트의 링크를 바꾸지 않았습니다.');
-  for (const item of changed) { if (item.note.id === currentId) editor.rewrite(item.content, 'rename', item.changes); else store.edit(item.note, item.content, follow(store.marksOf(item.note), item.note.content, item.content, { inherit: true, changes: item.changes })); }
-  toast(`노트 ${changed.length}개의 링크를 ${old.title === undefined ? '새 위치' : '새 제목'}에 맞게 바꿨습니다.`);
+/** What a rename or a move did to the links. */
+function tellLinks({ changed, left, unread }, what) {
+  const text = [], names = [...new Set(left)].map(note => `“${note.title}”`);
+  if (changed) text.push(`노트 ${changed}개의 링크를 ${what}에 맞게 바꿨습니다.`);
+  if (left.length) text.push(`${names[0]}${names.length > 1 ? ` 외 ${names.length - 1}개` : ''} 노트의 링크 ${left.length}개는 바꾸지 못했습니다. 이름이나 폴더에 # 같은 글자가 있으면 링크로 쓸 수 없습니다.`);
+  if (unread) text.push('폴더의 파일 목록을 읽지 못해 이 노트의 그림·파일 링크는 바꾸지 않았습니다.');
+  if (text.length) toast(text.join(' '), left.length || unread ? 7000 : 3500);
 }
+let naming = null; // The last title on its way to the file: `{ note, title, done }`.
+/** The title a note has, or will have in a moment. */
+const titleOf = note => naming?.note === note ? naming.title : note.title;
 /** Runs when a title is finished, not on every key: the file is renamed once and links follow. */
-async function commitTitle() {
-  const note = current(), title = $('#note-title').value.trim().normalize('NFC');
-  if (!note || title === note.title) return;
-  if (!title) { $('#note-title').value = note.title; return; }
-  const old = { title: note.title };
-  if (await attempt(async () => { await store.move(note, { title }); return true; }) !== true) { if (note.id === currentId) $('#note-title').value = note.title; return; }
-  followLinks(note, old);
-  index = buildIndex(active()); updatePreview(); refreshSide();
+function commitTitle() {
+  const note = current(), field = $('#note-title'), title = field.value.trim().normalize('NFC');
+  if (!note) return undefined;
+  if (title === titleOf(note)) return naming?.note === note ? naming.done : undefined;
+  if (!title) { field.value = titleOf(note); return undefined; }
+  const mine = naming = { note, title }; mine.done = rename(); return mine.done;
+  async function rename() {
+    const result = await attempt(() => store.move(note, { title })), last = naming === mine; if (last) naming = null;
+    if (result) tellLinks(result, '새 제목'); else if (last && note.id === currentId && field.value.trim().normalize('NFC') === title) field.value = note.title;
+    afterMove(note);
+  }
 }
+async function commitFolder(folder) { const note = current(), result = note && await attempt(() => store.move(note, { folder })); if (result) tellLinks(result, '새 위치'); afterMove(note); }
+function afterMove(note) { index = buildIndex(active()); if (note?.id !== currentId || !$('#editor-dialog').open) return; updatePreview(); refreshSide(); showPlace(); }
 async function createNote(name = UNTITLED, content = '', folder = section === 'folder' ? filter : '', marks) {
   if (!ready) return undefined;
   const note = await attempt(() => store.create(folder, name, content, {}, marks)); if (!note) return undefined;
@@ -399,7 +409,7 @@ listen('#origin-show', 'change', event => setShow(event.target.value));
 // Pressing these must not move the caret out of the text or drop the selection.
 for (const id of ['#paste-ask', '#confirm-mine', '#correct-origin', '#rewrite', '#add-recall']) listen(id, 'mousedown', event => { if (event.target.tagName !== 'INPUT') event.preventDefault(); });
 listen('#note-title', 'keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); editor.view.focus(); } });
-listen('#note-folder', 'change', async event => { const note = current(); const old = { folder: note.folder }; if (await attempt(async () => { await store.move(note, { folder: event.target.value }); return true; }) === true) { followLinks(note, old); index = buildIndex(active()); updatePreview(); refreshSide(); } showPlace(); });
+listen('#note-folder', 'change', event => commitFolder(event.target.value));
 listen('#preview', 'change', event => {
   const line = event.target.dataset.task; if (line === undefined) return;
   if (editor.readOnly) { event.target.checked = !event.target.checked; return; }
