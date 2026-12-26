@@ -24,6 +24,17 @@ function moveNew(from, to) {
     fs.renameSync(from, to);
   }
 }
+/**
+ * A new file `<start><four hex digits><end>`. A number that is taken, also by another program at this
+ * moment, is never written over: the next free one is used, and a long one if all of them are taken.
+ */
+function writeNumbered(start, end, bytes) {
+  const first = parseInt(randomUUID().slice(0, 4), 16);
+  for (let i = 0; ; i++) {
+    const file = start + (i < 0x10000 ? ((first + i) % 0x10000).toString(16).padStart(4, '0') : randomUUID()) + end;
+    try { fs.writeFileSync(file, bytes, { flag: 'wx', mode: 0o600 }); return file; } catch (error) { if (error.code !== 'EEXIST') throw error; }
+  }
+}
 const DRAFT_LIFE = 5000; // docs/drafts.md
 const UNSAVED = '다른 앱에 저장하지 않은 글이 있는 노트입니다. 잠시 후 다시 시도해 주세요.';
 const OWN_TEMP = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(\.old)?$/;
@@ -466,14 +477,14 @@ export class FolderVault {
       const days = fs.readdirSync(path.join(this.own, 'history')).filter(name => /^\d{4}-\d{2}-\d{2}$/.test(name)).sort();
       for (const day of days.slice(0, -HISTORY_DAYS)) fs.rmSync(path.join(this.own, 'history', day), { recursive: true, force: true });
       this.versions = null;
-    } catch (error) { this.onError(error); } // Saving the note matters more.
+    } catch (error) { if (error.code !== 'EEXIST') this.onError(error); } // Saving the note matters more. EEXIST: another program has just kept it.
   }
   /** One more version of today, for a change by a command. Unlike `keepHistory` it must succeed. `most`: keep the first and the newest ones. */
   keepVersion(rel, baseHash, label, most = 0) {
     const current = this.readBytes(this.file(rel)); if (!current?.bytes || hashOf(current.bytes) !== baseHash) return;
     const stem = [...path.basename(rel).replace(/\.md$/i, '')]; while (Buffer.byteLength(stem.join('')) > 180) stem.pop();
-    const dir = this.ownFolder('history', localDay(), ...folderOf(rel).split('/').filter(Boolean)), file = path.join(dir, `${stem.join('')} (${label} ${randomUUID().slice(0, 4)}).md`);
-    fs.writeFileSync(file, current.bytes, { flag: 'wx', mode: 0o600 }); this.versions?.push({ file, size: current.bytes.length });
+    const dir = this.ownFolder('history', localDay(), ...folderOf(rel).split('/').filter(Boolean)), start = path.join(dir, `${stem.join('')} (${label} `);
+    const file = writeNumbered(start, ').md', current.bytes); this.versions?.push({ file, size: current.bytes.length });
     this.recordWork(() => { const record = this.recordFile(rel); if (fs.existsSync(record)) fs.copyFileSync(record, file.replace(/\.md$/, '.json')); });
     if (most) this.thinVersions(dir, `${stem.join('')} (${label} `, most);
     return path.relative(this.root, file);
