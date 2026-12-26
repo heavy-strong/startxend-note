@@ -38,11 +38,11 @@ test('a rename that is refused changes no link', async t => {
   assert.equal(get(root, '글.md'), '[[메모]]'); assert.ok(!fs.existsSync(path.join(root, '.folio/links.json'))); assert.equal((await store.move(note('메모'), { title: '새것' })).changed, 1);
 });
 test('links that cannot be written are left and counted', async t => {
-  const root = folder(t, { '메모.md': 'm', '글.md': '[[메모]] [m](메모.md)', '나.md': '[[메모]]' }), { store, note } = await openStore(t, root), { changed, left } = await store.move(note('메모'), { title: 'C# 메모' }); assert.equal(changed, 0); assert.deepEqual(left.map(item => item.title), ['글', '글', '나']); await store.flush(); assert.equal(get(root, '글.md'), '[[메모]] [m](메모.md)');
+  const root = folder(t, { '메모.md': 'm', '글.md': '[[메모]] [m](메모.md)', '나.md': '[[메모]]' }), { store, note } = await openStore(t, root), { changed, left } = await store.move(note('메모'), { title: 'C# 메모' }); assert.equal(changed, 0); assert.deepEqual(left.map(item => item.title).sort(), ['글', '글', '나']); await store.flush(); assert.equal(get(root, '글.md'), '[[메모]] [m](메모.md)');
 });
 test('the list of other files is read only for a move of a note that has links to them', async t => {
   const root = folder(t, { 'a/자료.csv': 'a', 'b/자료.csv': 'b', '.숨김/자료.csv': 'h', 'a/.자료.csv': 'h', 'a/글.md': '[원장](자료.csv) [[자료.csv]]', 'a/둘.md': '[[글]]', 'c/셋.md': '' }), { store, note, bridge, vault } = await openStore(t, root); let asked = 0; const { others } = bridge; bridge.others = () => { asked++; return others(); };
-  assert.deepEqual(await vault.others(), ['a/자료.csv', 'b/자료.csv']); await store.move(note('글'), { title: '새 글' }); await store.move(note('둘'), { folder: 'c' }); store.edit(note('새 글'), get(root, 'a/새 글.md') + ' 더'); await store.flush(); assert.equal(asked, 0);
+  assert.deepEqual(await vault.others(), { files: ['a/자료.csv', 'b/자료.csv'], skipped: false }); await store.move(note('글'), { title: '새 글' }); await store.move(note('둘'), { folder: 'c' }); store.edit(note('새 글'), get(root, 'a/새 글.md') + ' 더'); await store.flush(); assert.equal(asked, 0);
   assert.deepEqual(await store.move(note('새 글'), { folder: 'c' }), { changed: 1, left: [], unread: false }); await store.flush(); assert.equal(asked, 1); assert.equal(body(get(root, 'c/새 글.md')), '[원장](../a/자료.csv) [[a/자료.csv]] 더');
   bridge.others = async () => { throw new Error('EIO'); }; assert.deepEqual(await store.move(note('새 글'), { folder: '' }), { changed: 0, left: [], unread: true }); await store.flush(); assert.equal(body(get(root, '새 글.md')), '[원장](../a/자료.csv) [[a/자료.csv]] 더');
   delete bridge.others; assert.deepEqual(await store.move(note('새 글'), { folder: 'b' }), { changed: 0, left: [], unread: false }); // As in the browser.
@@ -63,7 +63,7 @@ test('two renames in a row, and a stop before the links of the first are written
   const { store } = await openStore(t, root); await store.flush(); assert.deepEqual(told(root), ['[[b/c/하나]]\n본문\n']); assert.equal(body(get(root, 'b/c/하나.md')), '[x](../../x.md) [[하나]]');
 });
 test('a stop before the file got its new name changes nothing', async t => {
-  const root = folder(t, { '메모.md': 'm', '글.md': '[[메모]]', '.folio/links.json': JSON.stringify([{ from: '메모.md', to: '새.md', links: [{ path: '글.md', print: quickHash('[[메모]]'), changes: [{ from: 2, to: 4, insert: '새' }] }] }]) }), { store } = await openStore(t, root); await store.flush(); assert.equal(get(root, '글.md'), '[[메모]]'); assert.ok(!fs.existsSync(path.join(root, '.folio/links.json')));
+  const root = folder(t, { '메모.md': 'm', '글.md': '[[메모]]', '.folio/links.json': JSON.stringify([{ path: '글.md', print: quickHash('[[메모]]'), changes: [{ from: 2, to: 4, insert: '새', was: '메모', goal: { path: '새.md', created: 1 } }] }]) }), { store } = await openStore(t, root); await store.flush(); assert.equal(get(root, '글.md'), '[[메모]]'); assert.ok(!fs.existsSync(path.join(root, '.folio/links.json')));
   put(root, '.folio/links.json', '{"links":5}'); await openStore(t, root); put(root, '.folio/links.json', '{'); await openStore(t, root); assert.equal(get(root, '글.md'), '[[메모]]');
 });
 test('a draft that the file already holds makes no copy after a crash, also with the property for AI text', async t => {

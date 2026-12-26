@@ -233,7 +233,7 @@ function rewritten(link, raw, hit, goal, from, after, beside, clear, fits) {
 export const pointsToFiles = (index, note) => linksOf(note).some(link => { const hit = leadsTo(index, link, note); return hit.path && (!hit.note || isFile(hit.path)); });
 /**
  * New contents for notes, so that each link still leads where it led: `{ changed: [{ note, content, changes }], left }`. `left` has the
- * note of each link that no longer does because there is no way to write it. `notes` have their old names and folders; `moved` maps a
+ * note of each link that no longer does because there is no way to write it. `goal` in a change is the note or file it leads to. `notes` have their old names and folders; `moved` maps a
  * note to `{ title, folder }`. Only the path in a link changes: style, heading and shown name stay.
  * `files` is an index of other files, for the links in a note that moves. `read(index, link, note)` finds the notes by another rule than `leadsTo`.
  */
@@ -252,13 +252,47 @@ export function retarget(notes, moved, { files = null, read = null } = {}) {
       const end = !markdown ? start + quoted(hit.path).length : cross >= 0 ? link.start + cross : link.end - Number(angle);
       const text = rewritten(link, raw, hit, goal, from, then, beside, clear, text => unpaired(text, raw, content, links, link, info(item).front.length)); if (text === null) { if (!leads) left.push(item); continue; }
       const shown = hit.byAlias && content[link.end] === ']' ? (!link.quote && inTable(content, link.from) ? '\\|' : '|') + quoted(hit.path) : '';
-      changes.push({ from: start, to: end, insert: text }); if (shown) changes.push({ from: link.end, to: link.end, insert: shown, like: { from: start, to: end } });
+      changes.push({ from: start, to: end, insert: text, goal: hit.note }); if (shown) changes.push({ from: link.end, to: link.end, insert: shown, like: { from: start, to: end } });
     }
     if (changes.length) changed.push({ note: item, changes, content: applied(content, changes) });
   }
   return { changed, left };
 }
 export const applied = (content, changes) => changes.reduceRight((all, { from, to, insert }) => all.slice(0, from) + insert + all.slice(to), content);
+
+// Changes to addresses that are not in the file yet: `{ from, to, was, goal }`, by their place in the text of the note.
+/** `links` after more `changes` to addresses in `content`. A shown name that was added belongs to its address. */
+export function pending(links, content, changes) {
+  const all = links.map(link => ({ a: link.from, b: link.to, was: link.was, goal: link.goal }));
+  for (const { from, to, like, goal } of changes) {
+    const known = all.find(({ a, b }) => like ? a <= like.from && b >= like.to : a === from && b === to || a < to && from < b);
+    if (!known) all.push({ a: from, b: to, was: content.slice(from, to), goal });
+    else { const a = Math.min(known.a, from), b = Math.max(known.b, to); Object.assign(known, { was: content.slice(a, known.a) + known.was + content.slice(known.b, b), a, b, goal: goal ?? known.goal }); }
+  }
+  const grown = part => changes.filter(part).reduce((sum, { from, to, insert }) => sum + insert.length - (to - from), 0);
+  return all.map(({ a, b, was, goal }) => { const inside = ({ from, to }) => from >= a && to <= b, before = grown(change => change.from < a); return { from: a + before, to: b + before + grown(inside), was, goal }; }).sort((x, y) => x.from - y.from);
+}
+/** `links` after somebody wrote elsewhere in the text. An address that was written over is no longer ours. */
+export const carried = (links, changes) => links.flatMap(link => {
+  let by = 0; for (const { from, to, insert } of changes) if (to < link.from) by += insert.length - (to - from); else if (from <= link.to) return [];
+  return [{ ...link, from: link.from + by, to: link.to + by }];
+});
+/** The text with the old addresses, and the changes that lead from there to `text`. */
+export function undone(text, links) {
+  let plain = '', at = 0; const changes = links.map(({ from, to, was, goal }) => { plain += text.slice(at, from); at = to; const start = plain.length; plain += was; return { from: start, to: plain.length, insert: text.slice(from, to), was, goal }; });
+  return { plain: plain + text.slice(at), changes };
+}
+/**
+ * Those of the `changes` to `text` that make a wrong link right as the notes are now. `find(goal)` is the note a link led to, or null
+ * when that is not certain. `same(note, goal)`: could this be that note under another name?
+ */
+export function stillRight(index, from, text, changes, find, same) {
+  const next = applied(text, changes), on = (content, place) => { const item = { ...from, content }, link = linksOf(item).find(({ start, end }) => start <= place && place <= end); return link && [link, item]; }; let by = 0;
+  return changes.flatMap(change => {
+    const place = change.from + by; by += change.insert.length - (change.to - change.from); const goal = find(change.goal), old = goal && on(text, change.from), now = goal && on(next, place); if (!old || !now) return [];
+    const there = leadsTo(index, old[0], from).note; return !(there && same(there, change.goal)) && leadsTo(index, now[0], from, true).note === goal ? [{ ...change, goal }] : [];
+  });
+}
 /** The same for one note that has already been renamed or moved. `old` is `{ title, folder }` from before. */
 export function followNote(notes, note, old, options) {
   const before = { ...note, ...old }, back = item => item === before ? note : item, { changed, left } = retarget(notes.map(item => item === note ? before : item), new Map([[before, { title: note.title, folder: note.folder }]]), options);

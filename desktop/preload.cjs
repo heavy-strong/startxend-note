@@ -13,7 +13,7 @@ contextBridge.exposeInMainWorld('folioDesktop', {
   asideGrowth: path => ipcRenderer.invoke('folio:asideGrowth', path),
   create: (folder, title, text, dates) => ipcRenderer.invoke('folio:create', folder, title, text, dates),
   move: (path, folder, title, links) => ipcRenderer.invoke('folio:move', path, folder, title, links),
-  linked: () => ipcRenderer.invoke('folio:linked'),
+  linked: list => ipcRenderer.invoke('folio:linked', list),
   others: () => ipcRenderer.invoke('folio:others'),
   mkdir: folder => ipcRenderer.invoke('folio:mkdir', folder),
   trash: (path, baseHash, record) => ipcRenderer.invoke('folio:trash', path, baseHash, record),

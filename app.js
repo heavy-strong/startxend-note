@@ -176,7 +176,7 @@ function tellLinks({ changed, left, unread }, what) {
   const text = [], names = [...new Set(left)].map(note => `“${note.title}”`);
   if (changed) text.push(`노트 ${changed}개의 링크를 ${what}에 맞게 바꿨습니다.`);
   if (left.length) text.push(`${names[0]}${names.length > 1 ? ` 외 ${names.length - 1}개` : ''} 노트의 링크 ${left.length}개는 바꾸지 못했습니다. 이름이나 폴더에 # 같은 글자가 있으면 링크로 쓸 수 없습니다.`);
-  if (unread) text.push('폴더의 파일 목록을 읽지 못해 이 노트의 그림·파일 링크는 바꾸지 않았습니다.');
+  if (unread) text.push(unread === 'some' ? '읽지 못한 폴더가 있습니다. 그 폴더의 그림·파일로 가는 링크는 바꾸지 않았습니다.' : '폴더의 파일 목록을 읽지 못해 이 노트의 그림·파일 링크는 바꾸지 않았습니다.');
   if (text.length) toast(text.join(' '), left.length || unread ? 7000 : 3500);
 }
 let naming = null; // The last title on its way to the file: `{ note, title, done }`.
