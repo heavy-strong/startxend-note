@@ -288,7 +288,6 @@ export class NoteStore {
   async saveDirty({ moving = false } = {}) {
     const failed = new Map(), waiting = new Set(); // One note that cannot be written must not hold back the others.
     for (let dirty; (dirty = this.notes.filter(note => this.isUnsaved(note) && !failed.has(note) && !waiting.has(note))).length;) {
-      for (const note of dirty) if (this.isDirty(note)) this.updateProperty(note); // First, or a draft from the journal differs from the file that already holds it.
       this.writeJournal();
       for (const note of dirty) if (moving && this.moves) return this.schedule(0); else try { if (await this.saveNote(note) === 'busy') waiting.add(note); } catch (error) { failed.set(note, error); }
     }
