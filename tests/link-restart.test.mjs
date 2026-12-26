@@ -73,6 +73,32 @@ test('two notes that changed names are finished and nothing is told', async t =>
 test('links to files are left and told: whether they are still right is not known at the start', async t => {
   const root = folder(t, { 'a/글.md': '![](그림.png) [[둘]]', 'a/그림.png': 'a', 'b/그림.png': 'b', 'a/둘.md': '' }); await stop(t, root, [['글', { folder: 'b' }]]); const app = await start(t, root); assert.equal(get(root, 'b/글.md'), '![](그림.png) [[둘]]'); assert.match(told(app)[0], /링크 1개.*“글”/);
 });
+/** A start in which these calls are refused, as in a folder without the right to write; then the app is gone again. */
+async function refused(t, root, journal, refuse) { const app = await openStore(t, root, { journal, refuse }); app.store.stopTimers(); app.store.schedule = () => {}; app.store.writeJournal = app.store.settleJournal = () => {}; await app.vault.close(); return app; }
+for (const call of ['create', 'save']) test(`typed text stays whole when a start cannot write it: ${call}`, async t => {
+  const root = folder(t, { 'A.md': '', 's/n.md': '[[A]] 끝\n' }), journal = drafts(); await stop(t, root, [['A', { title: '회의록 2026' }]], { journal, typed: ({ store, note }) => store.edit(note('n'), '[[회의록 2026]] 오늘 결정한 내용 끝\n') });
+  mv(root, '회의록 2026.md', 'A.md'); if (call === 'create') mv(root, 's/n.md', 'm.md'); for (let i = 0; i < 2; i++) await refused(t, root, journal, name => name === call); await start(t, root, journal); assert.equal(get(root, 's/n.md'), '[[A]] 오늘 결정한 내용 끝\n');
+});
+test('positions that do not fit the text of a draft take nothing out of it', async t => {
+  for (const [from, to, insert] of [[2, 10, '회의록 2026'], [2, 10, undefined], [4, 2, ''], [-3, 4, 'x'], [2, 500, '회의록 2026'], [2, 3, 'B']]) {
+    const root = folder(t, { 'B.md': '', 'n.md': '[[A]] 끝\n' }), journal = drafts(), text = '[[A]] 오늘 결정한 내용 끝\n'; journal.write('', [{ path: 'n.md', base: '[[A]] 끝\n', text, links: [{ from, to, insert, was: 'A', goal: { path: 'B.md', created: 1 } }], at: Date.now() }]); await start(t, root, journal); assert.equal(get(root, 'n.md'), text);
+  }
+});
+test('a note that could not be read for a while has no old positions', async t => {
+  const root = folder(t, { 'A.md': '', 'n.md': '[[A]] 처음\n' }), journal = drafts(), app = await openStore(t, root, { journal, refuse: (name, args) => name === 'save' && args[0] === 'n.md' }), { store, note } = app; await store.move(note('A'), { title: '긴 새 이름입니다' }); await sleep(30);
+  fs.writeFileSync(path.join(root, 'n.md'), Buffer.from([0xff, 0xfe, 0xfd, 0x41])); await until(() => note('n').readonly); const text = '처음부터 다시 쓴 글입니다 아주 길게\n'; fs.writeFileSync(path.join(root, 'n.md'), text); await until(() => note('n').content === text);
+  assert.deepEqual(store.record(note('n')).links, []); store.edit(note('n'), text + '친 글\n'); store.writeJournal(); store.stopTimers(); store.schedule = () => {}; store.writeJournal = store.settleJournal = () => {}; await app.vault.close(); await start(t, root, journal); assert.equal(get(root, 'n.md'), text + '친 글\n');
+});
+for (const all of [true, false]) test(`notes made at the same moment cannot be told apart: ${all ? 'all notes' : 'only some'}`, async t => {
+  for (const kept of [false, true]) {
+    const root = folder(t, { 'A.md': '목표', 'X.md': '남의 글', 'Y.md': '다른 글', 'n.md': '[[A]] 글\n' }), journal = kept ? drafts() : null; for (const name of ['A.md', 'X.md', 'Y.md', ...all ? ['n.md'] : []]) fs.utimesSync(path.join(root, name), 1.6e9, 1.6e9);
+    await stop(t, root, [['A', { title: 'B' }]], { journal }); fs.rmSync(path.join(root, 'B.md')); mv(root, 'X.md', 'B.md'); const app = await start(t, root, journal); assert.equal(get(root, 'n.md'), '[[A]] 글\n'); assert.match(told(app)[0] ?? '', /링크 1개.*“n”/);
+  }
+});
+test('a link that is left because its line was changed by others is told, too', async t => {
+  const root = folder(t, { 'A.md': '', 'n.md': '[[A]] 끝\n' }), journal = drafts(); await stop(t, root, [['A', { title: 'B' }]], { journal, typed: ({ store, note }) => store.edit(note('n'), '[[B]] 친 글 끝\n') }); put(root, 'n.md', '[[A]] 밖에서 끝\n'); fs.utimesSync(path.join(root, 'n.md'), new Date(), new Date(Date.now() + 5000));
+  const app = await start(t, root, journal); assert.equal(get(root, 'n.md'), '[[A]] 밖에서 끝\n'); assert.match(told(app)[0] ?? '', /링크 1개.*“n”/); assert.equal(files(root).length, 3);
+});
 test('a list with a wrong shape is dropped and the folder opens', async t => {
   const item = { path: 'n.md', print: 'x', changes: [{ from: 2, to: 3, insert: 'B', was: 'A', goal: { path: 'B.md', created: 1 } }] }, change = extra => [{ ...item, changes: [{ ...item.changes[0], ...extra }] }];
   for (const list of ['{', '5', 'null', '[null]', '{"links":5}', '[[]]', ...[[{ from: 'A.md', to: 'B.md', links: [null] }], [{ ...item, path: 7 }], [{ ...item, changes: null }], [{ ...item, changes: [null] }], change({ insert: undefined }), change({ goal: null }), change({ goal: { path: 5 } }), change({ from: 99, to: 120 }), change({ from: -1 }), change({ was: undefined }), [item, null]].map(value => JSON.stringify(value))]) {
@@ -87,10 +113,12 @@ test('a folder that cannot be read is told when a note with links to files moves
 /**
  * Renames and moves at random, a stop at a random moment, changes as another program would make them, and a start.
  * Each note has a word of its own by which it is known, whatever its name. A link is right when it leads to the note it led to before.
+ * With `typed`, text was typed before the stop, and some starts in between may not write. The draft of a note that got another name
+ * meanwhile becomes a note of its own; what the renamed one still has is not told.
  */
-async function round(t, seed) {
+async function round(t, seed, typed) {
   let state = seed * 7919 + 1; const random = n => { state = Math.imul(state ^ state >>> 15, 2246822519) + 0x9e3779b9 | 0; return ((state ^ state >>> 13) >>> 0) % n; }, pick = list => list[random(list.length)];
-  const root = tempFolder(t), journal = random(2) ? drafts() : null, titles = ['A', 'B', 'C', '회의', '메모', '한글'], places = ['', 'a', 'b', 'b/c'], join = (at, title) => (at && at + '/') + title + '.md';
+  const root = tempFolder(t), journal = typed || random(2) ? drafts() : null, titles = ['A', 'B', 'C', '회의', '메모', '한글'], places = ['', 'a', 'b', 'b/c'], join = (at, title) => (at && at + '/') + title + '.md';
   const known = new Map(); for (let i = 0; i < 5; i++) { const name = join(pick(places), pick(titles)); if (!known.has(name)) known.set(name, 't' + i); }
   const word = text => text.match(/#(\w+)#/)?.[1], read = () => { const notes = files(root).map(name => { const at = name.normalize('NFC'), slash = at.lastIndexOf('/'); return { path: at, folder: slash < 0 ? '' : at.slice(0, slash), title: at.slice(slash + 1, -3), tags: [], content: get(root, name) }; }); return { notes, index: buildIndex(notes) }; };
   const targets = [...known.keys()], address = (name, from) => { const plain = name.slice(0, -3); return random(3) ? `[[${random(2) ? plain : plain.split('/').at(-1)}]]` : `[글](${path.posix.relative(from, name)})`; };
@@ -99,10 +127,11 @@ async function round(t, seed) {
   for (const [name, id] of known) put(root, random(3) || !alike ? name : name.normalize('NFD'), `#${id}#\n${address(pick(targets), path.posix.dirname(name))}\n`);
   for (let i = 0; i < 5; i++) { const at = pick(places); put(root, join(at, '글' + i), `#n${i}#\n${address(pick(targets), at)} 가\n${address(pick(targets), at)} 나\n`); }
   /** By note and place in it: the note a link leads to. */
-  const leads = () => { const { notes, index } = read(), all = new Map(); for (const note of notes) if (word(note.content)) linksOf(note).forEach((link, i) => all.set(word(note.content) + ':' + i, { to: word(leadsTo(index, link, note).note?.content ?? ''), note: note.title })); return all; };
+  const leads = by => { const { notes, index } = read(), all = new Map(); for (const note of notes) if (word(note.content)) linksOf(note).forEach((link, i) => all.set(`${word(note.content)}:${i}${by ? '@' + note.path : ''}`, { to: word(leadsTo(index, link, note).note?.content ?? ''), note: note.title })); return all; };
   const meant = leads(), steps = []; { const now = [...known.keys()].map(name => ({ name })); for (let i = 1 + random(3), one; i--;) { one = one && random(3) ? one : pick(now); steps.push([one, random(2) ? { title: pick(titles) } : { folder: pick(places) }]); } }
   const app = await openStore(t, root, { journal }), { save } = app.bridge, notes = new Map(app.store.notes.map(note => [note.path.normalize('NFC'), note])); let left = random(9), hung = false; app.bridge.save = (...args) => left-- > 0 ? save(...args) : (hung = true, new Promise(() => {}));
   const work = []; for (const [one, place] of steps) { work.push(app.store.move(notes.get(one.name), place).catch(() => {})); if (random(2)) await sleep(random(12)); }
+  const words = []; if (typed) { await Promise.race([Promise.all(work), sleep(60)]); for (const note of app.store.notes) if (/^n/.test(word(note.content)) && random(3)) { words.push(`친글${words.length}끝`); app.store.edit(note, random(2) ? note.content.replace(' 가', ` ${words.at(-1)} 가`) : `${note.content}${words.at(-1)}\n`); } app.store.writeJournal(); }
   await Promise.race([Promise.all(work).then(() => app.store.flush()).catch(() => {}), until(() => hung, 3000)]);
   for (const name of ['save', 'saveRecord', 'saveGrowth', 'linked', 'move']) app.bridge[name] = () => new Promise(() => {}); app.store.stopTimers(); app.store.schedule = () => {}; app.store.writeJournal = app.store.settleJournal = () => {}; await app.vault.close();
   const stopped = leads(), log = [JSON.stringify(steps.map(([one, place]) => [one.name, place]))], added = [], removed = new Set();
@@ -114,12 +143,15 @@ async function round(t, seed) {
     else if (what === 4) { const name = pick(from), to = join(path.posix.dirname(name) === '.' ? '' : path.posix.dirname(name), '새 ' + path.posix.basename(name, '.md')); mv(root, name, to); log.push(`${name} > ${to}`); }
     else { const name = pick(from); removed.add(word(get(root, name))); if (added.length) added.length = 0; fs.rmSync(path.join(root, name)); log.push('gone ' + name); }
   }
-  const texts = read().notes.map(note => ({ word: word(note.content), rest: note.content.replace(/\[\[.*?\]\]|\]\(.*?\)/g, '') })), before = leads(), again = await start(t, root, journal), after = leads(), message = told(again).join(' '), report = `seed ${seed}: ${log.join(', ')} | ${message}`;
-  let right = 0, open = 0; for (const [key, { to, note }] of after) { const want = meant.get(key)?.to; if (!want) continue; if (before.get(key)?.to === want) { right++; assert.equal(to, want, `right before the start: ${key}, ${report}`); } else if (to !== want && stopped.get(key)?.to !== want) { open++; assert.ok(message.includes(`“${note}”`) || message.includes(`“${meant.get(key).note}”`), `not told: ${key} in ${note}, ${report}`); } }
-  const now = read().notes; for (const { word: id, rest } of texts) assert.ok(now.some(note => word(note.content) === id && note.content.replace(/\[\[.*?\]\]|\]\(.*?\)/g, '') === rest), `text of ${id}, ${report}`);
-  assert.equal(now.length, texts.length, 'no copies: ' + report); return { right, open, finished: [...after].filter(([key, { to }]) => meant.get(key)?.to === to && before.get(key)?.to !== to).length };
+  const plain = text => text.replace(/\[\[.*?\]\]|\]\(.*?\)/g, ''), own = text => plain(text).replace(/친글\d+끝[ \n]/g, '');
+  const texts = read().notes.map(note => ({ word: word(note.content), rest: own(note.content) })), before = leads(true), said = [], due = words.filter(one => journal.read('').some(({ text }) => text?.includes(one)) || read().notes.some(note => note.content.includes(one))); for (let i = typed ? random(3) : 0; i--;) { const calls = pick([['save'], ['create'], ['save', 'create']]), from = random(4); let count = 0; said.push(...told(await refused(t, root, journal, name => calls.includes(name) && ++count > from))); log.push('refused ' + calls); }
+  const again = await start(t, root, journal), after = leads(true), message = [...said, ...told(again)].join(' '), report = `seed ${seed}: ${log.join(', ')} | ${message}`;
+  let right = 0, open = 0; for (const [place, { to, note }] of after) { if (note.includes('(충돌 ')) continue; const key = place.split('@')[0], want = meant.get(key)?.to; if (!want) continue; if (before.get(place)?.to === want) { right++; assert.equal(to, want, `right before the start: ${key}, ${report}`); } else if (to !== want && stopped.get(key)?.to !== want && !(typed && note.startsWith('새 '))) { open++; assert.ok(message.includes(`“${note}”`) || message.includes(`“${meant.get(key).note}”`), `not told: ${key} in ${note}, ${report}`); } }
+  const now = read().notes; for (const { word: id, rest } of texts) assert.ok(now.some(note => word(note.content) === id && own(note.content) === rest), `text of ${id}, ${report}`);
+  for (const one of due) assert.ok(now.some(note => note.content.includes(one)), `${one} is gone, ${report}`); for (const note of now) assert.doesNotMatch(plain(note.content), /\[\[|\]\]|\]\(/, `${note.path} is damaged, ${report}`);
+  if (!typed) assert.equal(now.length, texts.length, 'no copies: ' + report); return { right, open, finished: [...after].filter(([place, { to }]) => meant.get(place.split('@')[0])?.to === to && before.get(place)?.to !== to).length };
 }
-for (let part = 0; part < 4; part++) test(`renames, a stop, other programs and a start, at random (${part + 1})`, { concurrency: true }, async t => {
-  const sum = { right: 0, open: 0, finished: 0 }, count = Number(process.env.ROUNDS ?? 40); for (let i = 0; i < count; i++) for (const [key, value] of Object.entries(await round(t, part * 100_000 + i))) sum[key] += value;
+for (let part = 0; part < 6; part++) test(`renames, a stop, other programs and a start, at random (${part + 1}${part > 3 ? ', with typing and refused writes' : ''})`, { concurrency: true }, async t => {
+  const sum = { right: 0, open: 0, finished: 0 }, count = Number(process.env.ROUNDS ?? 40); for (let i = 0; i < count; i++) for (const [key, value] of Object.entries(await round(t, part * 100_000 + i, part > 3))) sum[key] += value;
   t.diagnostic(JSON.stringify(sum)); assert.ok(sum.right > count && sum.finished > 2, JSON.stringify(sum));
 });

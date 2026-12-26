@@ -5,7 +5,7 @@ import { changesBetween, distance, merge3 } from './shared/merge.js';
 import { holds, mergeGrowth, quickHash, readGrowth } from './shared/growth.js';
 import { invalidTitle, pathKey } from './shared/names.js';
 import { belongs, isOther, mayBelong } from './growth.js';
-import { applied, carried, fileIndex, leadsTo, linksOf, pending, pointsToFiles, retarget, stillRight, undone } from './links.js';
+import { applied, carried, fileIndex, leadsTo, linksOf, pending, pointsToFiles, retarget, stillRight, undone, fits } from './links.js';
 import { buildIndex } from './notes.js';
 
 const SAVE_DELAY = 400, MAX_DELAY = 2000, RETRY = 5000, RECORD_RETRY = 30_000;
@@ -19,6 +19,8 @@ const nfc = path => path.normalize('NFC');
 const time = value => typeof value === 'string' ? Date.parse(value) : value, isSame = (a, b) => Math.abs(time(a.created) - time(b.created)) < 0.005; // milliseconds; a file keeps microseconds
 const isPending = item => typeof item?.path === 'string' && typeof item.print === 'string' && Array.isArray(item.changes) && item.changes.every((change, i) => change && Number.isInteger(change.from) && change.from >= (item.changes[i - 1]?.to ?? 0) && change.to >= change.from && typeof change.insert === 'string' && typeof change.was === 'string' && typeof change.goal?.path === 'string');
 const without = (changes, right) => changes.filter(({ from }) => !right.some(change => change.from === from));
+/** What a draft keeps beside its text: the new addresses in it, and whose text it is. Both belong to exactly this text. */
+const stored = links => links.map(({ goal, ...link }) => ({ ...link, goal: { path: goal.path ?? '', created: goal.created } })), recordOf = (marks, text) => ({ ...toRecord(marks, text), text: undefined });
 /** Does going from one text to the other lose anything? */
 const removes = (from, to) => changesBetween(from, to).some(change => change.to > change.from);
 
@@ -68,10 +70,11 @@ export class NoteStore {
     await this.checkGrowth(); await this.findGrowth(); this.refreshGrowth();
     return count;
   }
-  /** Finds the notes that links led to, among the notes as they are now. */
+  /** Finds the notes that links led to, among the notes as they are now. Of notes made at the same moment none is certain. */
   places() {
-    const notes = this.notes.filter(note => !note.deleted), at = new Map(notes.map(note => [nfc(note.path), note]));
-    return { count: this.notes.length, index: buildIndex(notes), at: path => at.get(nfc(path)), find: goal => { const note = at.get(nfc(goal.path)); return note && isSame(note, goal) ? note : null; } };
+    const notes = this.notes.filter(note => !note.deleted), times = notes.map(note => time(note.created)), at = new Map(notes.map(note => [nfc(note.path), note]));
+    const alone = note => times.filter(created => isSame({ created }, note)).length === 1;
+    return { count: this.notes.length, index: buildIndex(notes), at: path => at.get(nfc(path)), alone, find: goal => { const note = at.get(nfc(goal.path)); return note && isSame(note, goal) && alone(note) ? note : null; } };
   }
   /**
    * The links that a rename did not get to because the app was stopped. A help and not a must: only in a note whose text is still the
@@ -86,12 +89,12 @@ export class NoteStore {
   }
   /** Says which links of the list still do not lead to their note. */
   tellLinks(list) {
-    const { index, at, find } = this.places(), names = new Set(); let count = 0;
+    const { index, at, alone, find } = this.places(), names = new Set(); let count = 0;
     for (const { path, print, changes } of list) {
       const alike = at(path) ? [] : this.notes.filter(note => !note.deleted && quickHash(note.content) === print), note = at(path) ?? (alike.length === 1 ? alike[0] : null); let left = note ? 0 : changes.length;
       if (note) for (const link of linksOf(note)) {
         const raw = note.content.slice(link.start, link.end).replace(/^<|>$/g, '').trim(), change = changes.find(({ was }) => raw === was || raw.startsWith(was) && /^[#\s]/.test(raw.slice(was.length))); if (!change) continue;
-        const goal = find(change.goal), there = leadsTo(index, link, note).note; if (goal ? there !== goal : !there || !isSame(there, change.goal)) left++;
+        const goal = find(change.goal), there = leadsTo(index, link, note).note; if (goal ? there !== goal : !there || !isSame(there, change.goal) || !alone(there)) left++;
       }
       if (left) { count += left; names.add(note?.title ?? split(path)[1]); }
     }
@@ -126,12 +129,12 @@ export class NoteStore {
       }
       const note = this.byPath(entry.path);
       let kept = entry.record && fromRecord(entry.record, entry.text), links = [], typed = true, draft = null;
-      if (entry.links?.length) {
+      if (entry.links?.length && fits(entry.text, entry.links)) {
         // New addresses in a draft are no text that somebody wrote. They count only where they are still right.
         if (places?.count !== this.notes.length) places = this.places();
         const [folder, title] = split(entry.path), { plain, changes } = undone(entry.text, entry.links), right = stillRight(places.index, note ?? { folder, title }, plain, changes, places.find, isSame), text = applied(plain, right); this.drafted.push(draft = { path: entry.path, print: quickHash(plain), changes: without(changes, right), all: changes });
         if (kept && text !== entry.text) kept = follow(kept, entry.text, text, { inherit: true });
-        links = pending([], plain, right); entry.text = text; typed = plain !== entry.base; if (!typed && (!note || note.readonly || !right.length)) { draft.changes = changes; continue; }
+        links = pending([], plain, right); Object.assign(entry, { text, links: stored(links), record: kept && recordOf(kept, text) }); typed = plain !== entry.base; if (!typed && (!note || note.readonly || !right.length)) { draft.changes = changes; continue; }
       }
       if (note && !note.readonly && note.content === entry.text) { if (kept) { this.setMarks(note, this.withDisk(kept, entry.text, note)); this.schedule(); } continue; }
       try {
@@ -143,7 +146,7 @@ export class NoteStore {
           // times only decide which text becomes the note. What is on disk never goes away without a copy.
           if (!typed && conflict) { draft.changes = draft.all; continue; }
           const unsure = typed && (conflict || removes(note.content, text));
-          if (unsure && entry.at < note.updated) await this.keepCopy(note, entry.text, 'journal', kept);
+          if (unsure && entry.at < note.updated) { await this.keepCopy(note, entry.text, 'journal', kept); if (draft) draft.changes = draft.all; }
           else {
             if (unsure) await this.keepCopy(note, note.content, conflict ? 'conflict' : 'replaced');
             this.setMarks(note, kept ? this.withDisk(follow(kept, entry.text, text), text, note) : follow(this.marksOf(note), note.content, text));
@@ -355,7 +358,7 @@ export class NoteStore {
    * already saved. Synchronous, so it also works while the page closes.
    */
   writeJournal() {
-    const record = note => ({ ...toRecord(this.marksOf(note), note.content), text: undefined }), texts = [...this.kept, ...this.notes.filter(note => this.isDirty(note)).map(note => ({ path: note.path, base: this.record(note).base, text: note.content, links: this.record(note).links.map(({ goal, ...link }) => ({ ...link, goal: { path: goal.path ?? '', created: goal.created } })), at: this.now(), record: record(note) }))];
+    const record = note => recordOf(this.marksOf(note), note.content), texts = [...this.kept, ...this.notes.filter(note => this.isDirty(note)).map(note => ({ path: note.path, base: this.record(note).base, text: note.content, links: stored(this.record(note).links), at: this.now(), record: record(note) }))];
     const records = this.notes.filter(note => !this.isDirty(note) && this.marksDirty(note)).map(note => ({ path: note.path, hash: quickHash(note.content), record: record(note) }));
     let count = records.length; const write = () => { try { this.journal?.write(this.root, [...texts, ...records.slice(0, count)]); return true; } catch { return false; } };
     this.unprotected = false; while (!write()) { if (!count) { this.unprotected = true; break; } count = count >> 1; }
@@ -431,14 +434,14 @@ export class NoteStore {
       if (unsaved) await this.keepCopy(note, note.content);
       // Its origins are needed when the text comes back, and what we saved a moment ago may be missing from it.
       if (!note.readonly) record.before = { text: note.content, marks, recent: !unsaved && record.recent.length > 0 };
-      Object.assign(note, { readonly: file.readonly, content: '' }); this.setMarks(note, { runs: [], origins: {} }); Object.assign(record, { base: '', hash: file.hash, recent: [] });
+      Object.assign(note, { readonly: file.readonly, content: '' }); this.setMarks(note, { runs: [], origins: {} }); Object.assign(record, { base: '', hash: file.hash, recent: [], links: [] });
       this.on.text(note, '', file.readonly); return;
     }
     if (note.readonly && !late) {
       // The empty text shown meanwhile was never anybody's edit, so there is nothing to merge.
       const { before } = record;
       if (before?.recent && removes(before.text, theirs)) await this.keepCopy(note, before.text, 'back', before.marks);
-      record.before = null; this.accept(note, file); note.content = theirs;
+      record.before = null; this.accept(note, file); note.content = theirs; record.links = [];
       this.setMarks(note, before ? overlay(follow(before.marks, before.text, theirs), declared(theirs, { property: false })) : declared(theirs));
       this.on.text(note, theirs);
       return;

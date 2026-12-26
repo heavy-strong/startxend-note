@@ -260,7 +260,7 @@ export function retarget(notes, moved, { files = null, read = null } = {}) {
 }
 export const applied = (content, changes) => changes.reduceRight((all, { from, to, insert }) => all.slice(0, from) + insert + all.slice(to), content);
 
-// Changes to addresses that are not in the file yet: `{ from, to, was, goal }`, by their place in the text of the note.
+// Changes to addresses that are not in the file yet: `{ from, to, was, goal, insert }`, by their place in the text of the note, where `insert` stands now.
 /** `links` after more `changes` to addresses in `content`. A shown name that was added belongs to its address. */
 export function pending(links, content, changes) {
   const all = links.map(link => ({ a: link.from, b: link.to, was: link.was, goal: link.goal }));
@@ -269,14 +269,19 @@ export function pending(links, content, changes) {
     if (!known) all.push({ a: from, b: to, was: content.slice(from, to), goal });
     else { const a = Math.min(known.a, from), b = Math.max(known.b, to); Object.assign(known, { was: content.slice(a, known.a) + known.was + content.slice(known.b, b), a, b, goal: goal ?? known.goal }); }
   }
-  const grown = part => changes.filter(part).reduce((sum, { from, to, insert }) => sum + insert.length - (to - from), 0);
-  return all.map(({ a, b, was, goal }) => { const inside = ({ from, to }) => from >= a && to <= b, before = grown(change => change.from < a); return { from: a + before, to: b + before + grown(inside), was, goal }; }).sort((x, y) => x.from - y.from);
+  const next = applied(content, changes), grown = part => changes.filter(part).reduce((sum, { from, to, insert }) => sum + insert.length - (to - from), 0);
+  return all.map(({ a, b, was, goal }) => { const inside = ({ from, to }) => from >= a && to <= b, before = grown(change => change.from < a), from = a + before, to = b + before + grown(inside); return { from, to, was, goal, insert: next.slice(from, to) }; }).sort((x, y) => x.from - y.from);
 }
 /** `links` after somebody wrote elsewhere in the text. An address that was written over is no longer ours. */
 export const carried = (links, changes) => links.flatMap(link => {
   let by = 0; for (const { from, to, insert } of changes) if (to < link.from) by += insert.length - (to - from); else if (from <= link.to) return [];
   return [{ ...link, from: link.from + by, to: link.to + by }];
 });
+/** Is each of the `links` still an address in the `text`, and the one that was written there? With any other places `undone` would cut out what somebody wrote. */
+export function fits(text, links) {
+  const found = linksOf({ content: text, folder: '', title: '' }); let at = 0;
+  return links.every(({ from, to, was, goal, insert } = {}) => { const ok = Number.isInteger(from) && from >= at && to > from && text.slice(from, to) === insert && typeof was === 'string' && typeof goal?.path === 'string' && found.some(({ start, end }) => start <= from && from <= end); at = to; return ok; });
+}
 /** The text with the old addresses, and the changes that lead from there to `text`. */
 export function undone(text, links) {
   let plain = '', at = 0; const changes = links.map(({ from, to, was, goal }) => { plain += text.slice(at, from); at = to; const start = plain.length; plain += was; return { from: start, to: plain.length, insert: text.slice(from, to), was, goal }; });
