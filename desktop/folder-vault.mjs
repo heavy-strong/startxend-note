@@ -1,4 +1,4 @@
-import fs from 'node:fs';
+import fs from './fs.mjs'; // `copyFileSync` of Node.js can wait for ever.
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { claimsHuman } from '../notes.js';
