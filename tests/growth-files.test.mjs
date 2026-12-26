@@ -96,9 +96,10 @@ test('questions stay with a deleted note, and do not move to another one with th
   fs.writeFileSync(file, text); assert.ok(await until(() => second.note('원래') && second.store.growthOf(second.note('원래')).length === 2)); assert.deepEqual(second.store.growthOf(second.note('다른')), []);
 });
 
-test('a file that became another note while Folio was closed does not get the entries; an edited one keeps them', async t => {
+for (const [clock, now] of [['a real clock', null], ['a clock that stands still', (start, _edited) => start], ['a clock that steps back', (start, edited) => start - (edited ? 5000 : 0)]]) test(`a file that became another note while Folio was closed does not get the entries; an edited one keeps them: ${clock}`, async t => {
   const old = '물은 섭씨 100도에서 끓는다. ' + QUOTE, root = folder(t, { '제목.md': old, '고침.md': old }), first = await openStore(t, root), one = entry('recall', { subject: '제목' }), two = entry('recall', { subject: '고침' });
-  await first.store.addGrowth(first.note('제목'), [one]); await first.store.addGrowth(first.note('고침'), [two]); for (const name of ['제목', '고침']) { const n = first.note(name), text = old + ' 더.'; first.store.edit(n, text, { runs: [[text.length, 'm']], origins: {} }); } await first.store.flush(); await sleep(50); await first.vault.close();
+  const start = Date.now(); let edited = false; if (now) first.store.now = () => now(start, edited);
+  await first.store.addGrowth(first.note('제목'), [one]); await first.store.addGrowth(first.note('고침'), [two]); edited = true; for (const name of ['제목', '고침']) { const n = first.note(name), text = old + ' 더.'; first.store.edit(n, text, { runs: [[text.length, 'm']], origins: {} }); } await first.store.flush(); await sleep(50); await first.vault.close();
   const kept = fs.readFileSync(path.join(root, '제목.md')); fs.writeFileSync(path.join(root, '제목.md'), '회의는 화요일에 하기로 했다. 준비물은 노트북과 충전기이다.'); fs.writeFileSync(path.join(root, '고침.md'), '크게 고친 노트. 기압이 낮아지면 물이 더 일찍 끓는다고 했다.');
   const second = await openStore(t, root); assert.deepEqual(second.store.growthOf(second.note('제목')), []); assert.deepEqual(second.store.growthOf(second.note('고침')), [two]); assert.ok(fs.readdirSync(path.join(root, '.folio/growth')).some(name => /^제목~before-/.test(name.normalize('NFC')))); await second.vault.close();
   fs.writeFileSync(path.join(root, '제목 옛것.md'), kept); const third = await openStore(t, root); assert.deepEqual(third.store.growthOf(third.note('제목 옛것')).map(item => item.id), [one.id]);

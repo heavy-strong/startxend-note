@@ -114,7 +114,11 @@ export class NoteStore {
   setMarks(note, marks) { const record = this.record(note); this.marksOf(note); record.marks = marks; }
   // ── Thoughts, checks and questions (docs/growth.md) ──────────────────────
   growthOf(note) { return this.record(note)?.growth?.entries ?? []; }
-  growthValue(note, entries = []) { return { version: 1, seen: { time: new Date(this.now()).toISOString(), print: quickHash(note.content) }, entries }; }
+  /** What is seen now is newer than what was known, even within one millisecond or when a clock was ahead. Else the old print stays, and the entries go to whatever takes the name. */
+  growthValue(note, entries = []) {
+    const known = Date.parse(this.record(note).growth?.seen?.time ?? ''), time = Math.max(this.now(), known < 8e15 ? known + 1 : 0);
+    return { version: 1, seen: { time: new Date(time).toISOString(), print: quickHash(note.content) }, entries };
+  }
   /** Entries are kept here at once and written soon; other apps' entries are merged by the file layer. */
   addGrowth(note, entries) {
     const record = this.record(note), marks = this.marksOf(note);
