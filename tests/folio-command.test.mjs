@@ -5,14 +5,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { declared, each, fromRecord, kindOf, originOf } from '../authorship/core.js';
-import { Folder } from '../cli/folder.js';
+import { declared, each, fromRecord, kindOf, originOf, toRecord } from '../authorship/core.js';
 import { append, fate, put as addText } from '../cli/text.js';
 import { textHash } from '../desktop/folder-vault.mjs';
 import { frontmatter } from '../notes.js';
 import { Notes } from '../obsidian-plugin/src/notes.js';
 import { files, openStore, sleep, tempFolder, until } from './helpers.mjs';
 
+process.env.FOLIO_SETTLE_MS = '700'; const { Folder } = await import('../cli/folder.js');
 const COMMAND = process.env.FOLIO_COMMAND ? [process.env.FOLIO_COMMAND] : [process.execPath, fileURLToPath(new URL('../cli/folio.js', import.meta.url))];
 const TODAY = (d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`)(new Date());
 const put = (root, name, text) => { fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true }); fs.writeFileSync(path.join(root, name), text); if (name.endsWith('.md')) rest(root, name); };
@@ -251,6 +251,52 @@ test('덮어쓰인 글과 비슷한 글을 다른 에이전트가 더해도 내 
   const root = folder(t, { '가.md': '첫 줄\n\n끝\n' }), file = path.join(root, '가.md'), run = write(root, ['append', '가'], '에이전트 글 3번'); assert.ok(await until(() => get(root, '가.md').includes('3번')));
   fs.writeFileSync(file, '첫 줄 입력\n\n끝\n'); const f = new Folder(root), who = f.who({ agent: 'claude' }); await f.commit('가.md', note => addText(note, append(note, '에이전트 글 4번', null, who), who)); await f.close();
   ok(await run); for (const text of ['> 에이전트 글 3번\n', '> 에이전트 글 4번\n', '첫 줄 입력\n']) assert.equal(get(root, '가.md').split(text).length, 2, text);
+});
+/** Two commands in one process, so that each step has its place. The first has written, then its text was written over. */
+async function pair(t, over = '첫 줄 입력\n\n끝\n', before = null) {
+  const root = folder(t, { '가.md': '첫 줄\n\n끝\n' }), file = path.join(root, '가.md'), a = new Folder(root), b = new Folder(root), who = a.who({ agent: 'claude' }), other = b.who({ agent: 'claude' }); t.after(async () => { await a.close(); await b.close(); });
+  const theirs = note => addText(note, append(note, '에이전트 글 4번', null, other), other), count = text => get(root, '가.md').split(text).length - 1;
+  await before?.(b, theirs);
+  const change = note => addText(note, append(note, '에이전트 글 3번', null, who), who), first = await a.commit('가.md', change); if (over !== null) fs.writeFileSync(file, over);
+  return { root, file, a, b, theirs, count, keep: () => a.keep('가.md', first, change, '에이전트 글 3번') };
+}
+/** Runs `work` right after the note was read, but not for a read that is about to write. */
+const afterRead = (a, work) => { const load = a.load.bind(a); a.load = (...args) => { const note = load(...args); if (!args[1]?.claim) work(note); return note; }; };
+/** All that another command does to file and record, without the lock and without a pause. */
+const writeAll = (b, theirs) => { const next = theirs(b.load('가.md', { claim: true })), { hash } = b.files.read('가.md'); b.settleRecord('가.md', next, b.files.save('가.md', next.text, hash, toRecord(next.marks, next.text))); };
+test('노트를 읽은 직후 다른 명령이 파일을 바꿔도 사람이 되돌렸다고 보지 않는다', async t => {
+  const { a, b, theirs, count, keep } = await pair(t); let once = true; afterRead(a, () => { if (once) { once = false; writeAll(b, theirs); } });
+  assert.equal((await keep()).repaired, 1); for (const text of ['> 에이전트 글 3번\n', '> 에이전트 글 4번\n', '첫 줄 입력\n']) assert.equal(count(text), 1, text);
+});
+test('다른 명령이 파일은 바꾸고 기록은 아직 쓰지 않았을 때 비슷한 글을 내 글로 보지 않는다', async t => {
+  for (const locked of [true, false]) { // Folio writes in the same order, and without the lock of the commands.
+    const { a, b, theirs, count, keep } = await pair(t), release = locked ? await b.lock(Date.now() + 1000) : () => {}, note = b.load('가.md', { claim: true }), next = theirs(note);
+    b.files.save('가.md', next.text, note.hash); const kept = keep(); await sleep(400); b.settleRecord('가.md', next, b.files.saveRecord('가.md', toRecord(next.marks, next.text))); release();
+    assert.equal((await kept).repaired, 1); for (const text of ['> 에이전트 글 3번\n', '> 에이전트 글 4번\n', '첫 줄 입력\n']) assert.equal(count(text), 1, text); a.stop();
+  }
+});
+test('먼저 쓴 다른 명령이 글을 다시 넣거나 편집기가 그 글을 되살려도 내 글로 보거나 되돌렸다고 보지 않는다', async t => {
+  for (const back of ['command', 'editor']) {
+    const { file, b, theirs, count, keep } = await pair(t, null, async (other, change) => { await other.commit('가.md', change); }); const typed = '첫 줄 입력\n\n끝\n', callout = get(path.dirname(file), '가.md').match(/> \[!ai\].*\n> 에이전트 글 4번\n/)[0]; fs.writeFileSync(file, typed);
+    if (back === 'command') await b.commit('가.md', theirs); else { const { marks } = b.load('가.md'); b.files.saveRecord('가.md', toRecord(marks, typed)); fs.writeFileSync(file, typed.replace('입력', '입력 둘') + '\n' + callout); }
+    assert.equal((await keep()).repaired, 1, back); for (const text of ['> 에이전트 글 3번\n', '> 에이전트 글 4번\n', '첫 줄 입력']) assert.equal(count(text), 1, back + text);
+  }
+});
+test('이전 파일에 쓴 옛 글이 늦게 도착해도 그 뒤에 쓴 새 글을 되돌리지 않는다', async t => {
+  const { root, file, a, count, keep } = await pair(t, null); fs.writeFileSync([...a.files.late.keys()][0], '첫 줄 옛 입력\n\n끝\n'); fs.writeFileSync(file, '첫 줄 새 입력\n\n끝\n'); await keep();
+  for (const text of ['첫 줄 새 입력\n', '> 에이전트 글 3번\n']) assert.equal(count(text), 1, text); const copies = files(root).filter(name => name.includes('충돌')); assert.equal(copies.length, 1); assert.ok(get(root, copies[0]).includes('첫 줄 옛 입력'));
+});
+test('읽을 때마다 노트가 바뀌면 글이 빠졌을 수 있다고 알린다', async t => {
+  const { file, a, keep } = await pair(t); let i = 0; afterRead(a, () => fs.writeFileSync(file, `첫 줄 입력 ${++i}\n\n끝\n`)); await assert.rejects(keep(), error => error.code === 'not-kept' && /빠졌을 수/.test(error.message)); assert.ok(get(path.dirname(file), '가.md').startsWith('첫 줄 입력 '));
+});
+test('마지막 확인 직전에 덮어쓰이거나 비워져도 글이 없는데 성공이라고 하지 않는다', async t => {
+  // The last thing before the end is the look at the note for its record.
+  const one = await pair(t, null), { alone } = one.a; let once = true; one.a.alone = work => { if (once) { once = false; fs.writeFileSync(one.file, '첫 줄 입력\n\n끝\n'); } return alone.call(one.a, work); }; await one.keep(); assert.equal(one.count('> 에이전트 글 3번\n'), 1); assert.equal(one.count('첫 줄 입력\n'), 1);
+  const two = await pair(t, ''); await assert.rejects(two.keep(), { code: 'not-kept' }); assert.equal(get(two.root, '가.md'), '');
+});
+test('Folio에서 글을 지우고 다른 곳도 고치면 기록이 조금 늦어도 다시 넣지 않는다', async t => {
+  const { root, a, b, keep } = await pair(t, null), note = b.load('가.md', { claim: true }), text = '첫 줄 입력\n\n끝\n'; b.files.save('가.md', text, note.hash); const kept = keep(); await sleep(150);
+  b.files.saveRecord('가.md', toRecord({ runs: [[text.length, 'm']], origins: {} }, text)); await assert.rejects(kept, error => error.code === 'not-kept' && /되돌/.test(error.message)); assert.equal(get(root, '가.md'), text); a.stop();
 });
 test('무슨 일이 있었는지: 덮어썼을 때만 다시 넣는다', () => {
   const mine = '내 글 앞. 내 문장 뒤.\n', callout = '\n\n> [!ai]+ AI 작성 · claude (2026-12-01)\n> 새로 쓴 문장.\n', written = mine.trimEnd() + callout, is = (now, state, before = mine, after = written, body = '새로 쓴 문장.', passage) => assert.equal(fate(before, after, now, body, passage), state, now);

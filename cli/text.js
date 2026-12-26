@@ -130,6 +130,20 @@ export function withoutLater({ text, marks }, known) {
   const later = new Set(Object.keys(marks.origins).filter(id => marks.origins[id].how === 'command' && !known.origins[id])); if (!later.size) return text;
   const theirs = text.split(''); each(marks.runs, 0, text.length, (from, to, mark) => { if (later.has(originOf(mark))) for (let i = from; i < to; i++) if (theirs[i] !== '\n') theirs[i] = ''; }); return theirs.join('');
 }
+/**
+ * The text without the lines of other commands, known or not. An editor that writes an older text again brings them back
+ * without their marks, so the text that each origin keeps counts, too: once, as whole lines. `mine` are our origins.
+ */
+export function withoutOthers({ text, marks }, known, mine) {
+  const origins = { ...known.origins, ...marks?.origins }, others = Object.keys(origins).filter(id => origins[id].how === 'command' && !mine.includes(id)); if (!others.length) return text;
+  const whose = new Uint8Array(text.length), letters = part => part.replace(/\s/g, '').length, seen = new Map(), own = mine.map(id => origins[id]?.text);
+  if (marks) each(marks.runs, 0, text.length, (from, to, mark) => { const id = originOf(mark); if (mine.includes(id)) whose.fill(2, from, to); else if (others.includes(id)) { whose.fill(1, from, to); seen.set(id, (seen.get(id) ?? 0) + letters(text.slice(from, to))); } });
+  for (const id of others) {
+    const part = origins[id].text; if (!part || (seen.get(id) ?? 0) * 2 > letters(part) || own.includes(part)) continue; // An empty line or a word may keep its mark when the rest is gone.
+    for (let at = text.indexOf(part); at >= 0; at = text.indexOf(part, at + 1)) { const end = at + part.length; if ((at && text[at - 1] !== '\n') || (end < text.length && text[end] !== '\n') || whose.subarray(at, end).includes(2)) continue; whose.fill(1, at, end); break; }
+  }
+  let at = 0; return text.split('\n').filter(line => { let all = 0, theirs = 0; for (let i = 0; i < line.length; i++) if (/\S/.test(line[i])) { all++; if (whose[at + i] === 1) theirs++; } at += line.length + 1; return !all || theirs * 2 <= all; }).join('\n');
+}
 /** The command may have added properties. They say nothing about whose text is there. */
 const inner = text => text.slice(frontmatter(text).length);
 /**

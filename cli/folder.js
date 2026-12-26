@@ -7,12 +7,14 @@ import { FolderVault, textHash } from '../desktop/folder-vault.mjs';
 import { claimsHuman } from '../notes.js';
 import { merge3 } from '../shared/merge.js';
 import { invalidTitle, isHidden, pathKey, safeName } from '../shared/names.js';
-import { fate, put, Refused, withoutLater } from './text.js';
+import { fate, put, Refused, withoutLater, withoutOthers } from './text.js';
 
 const number = (name, fallback) => { const value = Number(process.env[name]); return Number.isFinite(value) && value > 0 ? value : fallback; }; // For the tests.
 const PATIENCE = number('FOLIO_WAIT_MS', 8000);   // How long another program may take to save its text.
 const SETTLE = number('FOLIO_SETTLE_MS', 3000);   // Obsidian saves up to 2 s after the first letter, and may not look at the file again.
 const LOCK_LIFE = 60_000, REPAIRS = 5, EMPTY_WAIT = 2500, VERSIONS = 20;
+const LOOKS = 10, TORN = 10; // How often a note is read again when it changes in the middle: at once, and after a pause.
+const RECORD_WAIT = 300; // An app writes the record right after the text.
 export const ADDED = '추가 전', REPLACED = '교체 전';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -31,7 +33,7 @@ export function findRoot(given, cwd) {
 
 export class Folder {
   constructor(root) {
-    this.late = []; this.warnings = []; this.stopped = false; this.copy = null;
+    this.late = []; this.bases = new Map(); this.warnings = []; this.stopped = false; this.copy = null;
     this.files = new FolderVault(root, { onChange: change => this.late.push(...change.late ?? []), onError: error => this.warnings.push(error.message) });
     this.root = this.files.root; this.files.checkOwn();
   }
@@ -68,7 +70,14 @@ export class Folder {
     }
     let stored = record();
     if (!stored && !fs.existsSync(this.files.recordFile(rel))) { const orphans = claim ? this.files.orphanRecords() : this.orphans ??= this.files.orphanRecords(), name = orphans.get(textHash(file.text)); if (name) { if (claim) { this.files.adoptRecord(name, rel); stored = record(); } else stored = this.files.readJson(path.join(this.files.own, 'authorship', name))?.value; } }
-    return { rel, text: file.text, hash: file.hash, updated: file.updated, marks: this.marksFor(rel, file.text, stored), recorded: Boolean(stored) };
+    return { rel, text: file.text, hash: file.hash, updated: file.updated, marks: this.marksFor(rel, file.text, stored), recorded: Boolean(stored), fits: stored?.hash === textHash(file.text), made: stored?.file };
+  }
+  /** Which file and which record are there now. */
+  stamps(rel) { return [this.files.file(rel), this.files.recordFile(rel)].map(file => { const stat = fs.statSync(file, { throwIfNoEntry: false }); return stat ? FolderVault.stamp(stat) : 'gone'; }).join(' '); }
+  /** Text, file number and record of one and the same moment, or null when they change all the time. */
+  look(rel) {
+    for (let i = 0; i < LOOKS; i++) { const stamp = this.stamps(rel), file = this.inode(rel); if (!file) return { stamp, missing: true }; const note = this.load(rel); if (this.stamps(rel) === stamp) return { ...note, stamp, file }; pause(10); }
+    return null;
   }
   /** Every readable note, without its marks. */
   async all() { const { files } = await this.files.list(); return (await this.files.readNotes(files)).filter(file => !file.readonly).sort((a, b) => a.path < b.path ? -1 : 1); }
@@ -107,13 +116,15 @@ export class Folder {
 
   // ── Writing ──────────────────────────────────────────────────────────────
   who({ agent, model }) { const now = new Date(), pad = value => String(value).padStart(2, '0'); return { id: newId(), agent, model, time: now.toISOString(), day: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}` }; }
+  /** The record also has the number of the file that a command made last. The apps leave it out, so it tells their files from ours. */
+  recordWith(marks, text, file) { return { ...toRecord(marks, text), ...(file && { file }) }; }
   /** Save text and record. The other side's record is taken in, as in the apps. */
-  settleRecord(rel, { text, marks }, result) {
+  settleRecord(rel, { text, marks }, result, file) {
     for (let i = 0; i < 10; i++) {
       if (result.recordFailed !== undefined || result.missing) return false;
       if (!result.record) return true;
       const found = absorbed(marks, text, result.record); if (found) marks = found.marks; if (found && !found.write) return true;
-      result = this.files.saveRecord(rel, toRecord(marks, text));
+      result = this.files.saveRecord(rel, this.recordWith(marks, text, file));
     }
     return false;
   }
@@ -125,11 +136,11 @@ export class Folder {
         const note = this.load(rel, { claim: true }), next = change(note); if (!next) return { note, text: note.text, marks: note.marks, same: true };
         if (this.files.hasDraft(rel)) return null;
         const kept = version && this.files.keepVersion(rel, note.hash, version, version === ADDED ? VERSIONS : 0);
-        const result = this.files.save(rel, next.text, note.hash, toRecord(next.marks, next.text));
+        const result = this.files.save(rel, next.text, note.hash);
         if (result.busy) return null;
         if (result.conflict) { pause(20); continue; }
         if (result.missing) throw new Refused('not-found', `${rel}: 노트가 방금 사라졌습니다.`);
-        return { note, ...next, kept, file: this.inode(rel), recorded: this.settleRecord(rel, next, result) };
+        this.bases.set(note.hash, note.text); const file = this.inode(rel); return { note, ...next, kept, file, recorded: this.settleRecord(rel, next, this.files.saveRecord(rel, this.recordWith(next.marks, next.text, file)) ?? {}, file) };
       }
       return null;
     });
@@ -151,46 +162,57 @@ export class Folder {
    * wrote into the file we replaced goes into the note.
    */
   async keep(rel, first, change, body, passage) {
-    let last = first, repaired = 0, end = Date.now() + SETTLE, seen = '', gone = '';
-    const now = note => fate(last.note.text, last.text, withoutLater(note, last.marks), body, passage);
+    let last = first, repaired = 0, torn = 0, end = Date.now() + SETTLE, seen = '', gone = '';
     const again = result => { if (result.same) return; last = { ...last, ...result }; end = Date.now() + SETTLE; seen = ''; };
+    const mine = Object.keys(first.marks.origins).filter(id => first.marks.origins[id].how === 'command' && !first.note.marks?.origins[id]);
+    const unsure = () => new Refused('not-kept', `${rel}: 썼지만 노트가 계속 바뀌어 확인하지 못했습니다. 글이 빠졌을 수 있으니 folio read로 확인하세요.`);
+    /** `lost` is written again, `late` as well if no record comes. Everything else stays as it is. */
+    const judge = note => {
+      if (!note.text && last.text) return 'empty';
+      const theirs = withoutLater(note, last.marks), own = item => withoutOthers(item, last.marks, mine);
+      const state = passage ? fate(last.note.text, last.text, theirs, body, passage) : fate(own(last.note), own(last), own(note), body); if (state !== 'lost') return state;
+      // Folio puts a new file in the place of the old one, with its record, and had read ours: there it is no accident.
+      // Another command does the same, but only adds to what it finds.
+      return gone || ([last.file, note.made].includes(note.file) || theirs !== note.text ? 'lost' : note.fits ? 'undone' : 'late');
+    };
+    /** Other commands write text and record in one go, so nothing of theirs is half done here. With `finish`, the record is written, too. */
+    const check = finish => this.alone(async () => {
+      const note = this.look(rel); if (!note) return { state: 'torn' }; if (note.missing) return { state: 'missing' };
+      const state = judge(note), found = { state, stamp: note.stamp }; if (!finish || ['lost', 'late', 'empty'].includes(state)) return found;
+      if (!note.fits && note.text !== last.text && Math.abs(Date.now() - note.updated) < RECORD_WAIT && Date.now() < end + SETTLE) return { ...found, soon: true };
+      try {
+        const back = state !== 'kept' && last.note.marks && note.text === last.note.text; if (back && note.fits) return { ...found, ok: true };
+        const marks = back ? last.note.marks : follow(last.marks, last.text, note.text); if (!back) this.files.records.delete(rel);
+        return { ...found, ok: this.settleRecord(rel, { text: note.text, marks }, this.files.saveRecord(rel, this.recordWith(marks, note.text, note.made)), note.made) };
+      } catch (error) { this.warnings.push(error.message); return { ...found, ok: last.recorded }; }
+    });
     try {
       for (;;) {
-        while (this.late.length) { const file = this.late.shift(), result = await this.takeLate(rel, last.note.text, file); again({ ...result, note: { text: file.text } }); }
-        if (this.stopped) { await this.files.close(); if (!this.late.length) break; continue; }
-        const stat = fs.statSync(this.files.file(rel), { throwIfNoEntry: false }), stamp = stat ? FolderVault.stamp(stat) : 'gone';
-        if (stamp !== seen) {
-          seen = stamp; if (!stat) throw new Refused('not-kept', `${rel}: 쓴 직후 노트가 옮겨지거나 지워졌습니다.`);
-          const there = this.load(rel); let state = stat.size ? now(there) : 'kept';
-          // Folio puts a new file in the place of the old one, with its record, and had read ours: there it is no accident.
-          // Another command does the same, but only adds to what it finds.
-          if (state === 'lost' && !gone && this.inode(rel) !== last.file && withoutLater(there, last.marks) === there.text) { await sleep(30); if (this.isRecorded(rel)) state = 'undone'; }
-          if (state === 'kept') gone = ''; else if (state !== 'lost') gone ||= state;
-          if (state === 'lost' && !gone) {
-            if (repaired === REPAIRS) throw new Refused('not-kept', `${rel}: 다른 앱이 계속 덮어써서 글이 노트에 남지 않았습니다.`);
-            repaired++; again(await this.commit(rel, note => now(note) === 'lost' ? change(note) : null)); continue;
-          }
+        while (this.late.length) { const file = this.late.shift(), result = await this.takeLate(rel, this.bases.get(file.base) ?? last.note.text, file); again({ ...result, note: { text: file.text } }); }
+        if (this.stopped) { await this.files.close(); if (this.late.length) continue; await check(true).catch(error => this.warnings.push(error.message)); throw new Refused('not-kept', `${rel}: 쓰기는 했지만 도중에 멈춰서 글이 남았는지 확인하지 못했습니다. folio read로 확인하세요.`); }
+        const finish = Date.now() > end && !this.files.late.size; if (!finish && this.stamps(rel) === seen) { await sleep(60); continue; }
+        // With our own text there is nothing to judge, and no need to wait for other commands.
+        const same = () => { const note = this.look(rel); return note?.text === last.text ? { state: 'kept', stamp: note.stamp, ok: last.recorded } : null; };
+        const found = (!finish && same()) || await check(finish).catch(error => { const found = finish && error.code === 'busy' && same(); if (!found) throw error; this.warnings.push(error.message); return found; }); let { state } = found;
+        if (state === 'missing') throw new Refused('not-kept', `${rel}: 쓴 직후 노트가 옮겨지거나 지워졌습니다.`);
+        if (state === 'torn') { if (++torn === TORN) throw unsure(); await sleep(60); continue; }
+        if (state === 'late' && Date.now() < end + SETTLE) { const until = Date.now() + RECORD_WAIT; while (Date.now() < until && this.stamps(rel) === found.stamp) await sleep(20); if (this.stamps(rel) !== found.stamp) continue; }
+        if (state === 'lost' || state === 'late') {
+          if (repaired === REPAIRS) throw new Refused('not-kept', `${rel}: 다른 앱이 계속 덮어써서 글이 노트에 남지 않았습니다.`);
+          const result = await this.commit(rel, note => ['lost', 'late'].includes(judge({ ...note, file: this.inode(rel) })) ? change(note) : null); if (!result.same) repaired++; else if (++torn === TORN) throw unsure(); again(result); continue;
         }
-        if (Date.now() > end && !this.files.late.size) break;
-        await sleep(60);
+        if (state === 'kept') gone = ''; else if (state !== 'empty' || finish) gone ||= state;
+        seen = found.stamp; if (!finish || found.soon) { await sleep(60); continue; }
+        if (gone) throw new Refused('not-kept', gone === 'undone' ? `${rel}: 썼지만 누군가 바로 되돌렸습니다. 다시 쓰지 마세요.` : `${rel}: 썼지만 그 뒤에 노트가 바뀌어 글이 남지 않았습니다. 사람이 고쳤을 수 있으니 folio read로 확인하고, 묻지 않고 다시 쓰지 마세요.`);
+        return { repaired, recorded: found.ok, kept: first.kept };
       }
-      const recorded = await this.alone(async () => {
-        const now = this.load(rel), back = gone && last.note.marks && now.text === last.note.text; if (back && this.isRecorded(rel)) return { ok: true };
-        const marks = back ? last.note.marks : follow(last.marks, last.text, now.text); if (!back) this.files.records.delete(rel);
-        return { ok: this.settleRecord(rel, { text: now.text, marks }, this.files.saveRecord(rel, toRecord(marks, now.text))) };
-      }).catch(error => { this.warnings.push(error.message); return { ok: last.recorded }; });
-      if (this.stopped) throw new Refused('not-kept', `${rel}: 쓰기는 했지만 도중에 멈춰서 글이 남았는지 확인하지 못했습니다. folio read로 확인하세요.`);
-      if (gone) throw new Refused('not-kept', gone === 'undone' ? `${rel}: 썼지만 누군가 바로 되돌렸습니다. 다시 쓰지 마세요.` : `${rel}: 썼지만 그 뒤에 노트가 바뀌어 글이 남지 않았습니다. 사람이 고쳤을 수 있으니 folio read로 확인하고, 묻지 않고 다시 쓰지 마세요.`);
-      return { repaired, recorded: recorded.ok, kept: first.kept };
     } catch (error) {
       if (error.code === 'not-kept') throw error; // Whatever happened, the text was written once: it must not look as if it was not.
       throw new Refused('not-kept', `${rel}: 썼지만 글이 남았는지 확인하지 못했습니다. folio read로 확인하세요. ${error.message}`);
     }
   }
   inode(rel) { return fs.statSync(this.files.file(rel), { throwIfNoEntry: false })?.ino; }
-  /** Has an app recorded the text that is in the file now? */
-  isRecorded(rel) { const file = this.files.read(rel); return Boolean(file) && this.files.readJson(this.files.recordFile(rel))?.value?.hash === textHash(file.text); }
-  /** Written into the replaced file, so its writer had not seen our text. */
+  /** Written into the replaced file, so its writer had not seen our text. `base` is what that file had: the note may have newer text by now. */
   async takeLate(rel, base, file) {
     let copy = ''; const result = await this.commit(rel, note => {
       const { text, conflict } = merge3(base, note.text, file.text); if (conflict) { copy = file.text; return null; }
