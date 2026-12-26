@@ -114,7 +114,11 @@ export class NoteStore {
   setMarks(note, marks) { const record = this.record(note); this.marksOf(note); record.marks = marks; }
   // ── Thoughts, checks and questions (docs/growth.md) ──────────────────────
   growthOf(note) { return this.record(note)?.growth?.entries ?? []; }
-  growthValue(note, entries = []) { return { version: 1, seen: { time: new Date(this.now()).toISOString(), print: quickHash(note.content) }, entries }; }
+  /** What is seen now is newer than what was known, even within one millisecond or when a clock was ahead. Else the old print stays, and the entries go to whatever takes the name. */
+  growthValue(note, entries = []) {
+    const known = Date.parse(this.record(note).growth?.seen?.time ?? ''), time = Math.max(this.now(), known < 8e15 ? known + 1 : 0);
+    return { version: 1, seen: { time: new Date(time).toISOString(), print: quickHash(note.content) }, entries };
+  }
   /** Entries are kept here at once and written soon; other apps' entries are merged by the file layer. */
   addGrowth(note, entries) {
     const record = this.record(note), marks = this.marksOf(note);
@@ -131,7 +135,7 @@ export class NoteStore {
       if (!this.growthTold) this.on.notice('생각 기록을 저장하지 못했습니다. 노트 내용은 그대로이며, 저장될 때까지 다시 시도합니다. ' + result.recordFailed); this.growthTold = true;
       this.growthTimer ??= setTimeout(() => { this.growthTimer = null; void this.enqueue(() => this.saveAllGrowth()); }, this.recordRetry); this.growthTimer.unref?.(); return;
     }
-    this.growthTold = false; record.growth = mergeGrowth(record.growth, result.growth); record.growthDirty = record.growth.entries.length > result.growth.entries.length;
+    this.growthTold = false; record.growth = mergeGrowth(record.growth, result.growth); record.growthDirty = !holds(result.growth, record.growth); // Something may have changed meanwhile.
   }
   async saveAllGrowth() { for (const note of [...this.notes]) await this.saveGrowth(note); }
   /** The text by which a file finds its note again has to be the present one. */
@@ -261,7 +265,7 @@ export class NoteStore {
     this.refreshGrowth();
     for (const end = this.now() + this.patience; ;) {
       this.stopTimers();
-      if (!await this.enqueue(() => this.saveDirty())) return;
+      if (!await this.enqueue(() => this.saveDirty())) { this.refreshGrowth(); return this.enqueue(() => {}); } // Saving may have added a property.
       if (this.now() > end) throw new Error('다른 앱에 저장하지 않은 글이 있어 기다리는 노트가 있습니다. 그 앱에서 입력을 멈춘 뒤 다시 시도해 주세요.');
       await new Promise(resolve => setTimeout(resolve, 100));
     }
