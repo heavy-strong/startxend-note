@@ -290,10 +290,14 @@ export function editedSentences(text, offset, { runs, origins }) {
   return found;
 }
 /** `AI · claude · 2026-12-09`, for labels. */
-export function describe(mark, origins) {
+export function describe(mark, origins, state = origins[originOf(mark)]?.state) {
   const origin = origins[originOf(mark)] ?? {}, kind = kindOf(mark);
-  return [LABELS[kind], origin.tool, origin.model, origin.source, kind === MINE ? { confirmed: '직접 확정', corrected: '출처를 바로잡고 확정', declared: '붙여넣을 때 고름', property: '속성에 표시됨' }[origin.how] : '', origin.time?.slice(0, 10)].filter(Boolean).join(' · ');
+  return [LABELS[kind], origin.tool, origin.model, origin.source, kind === MINE ? { confirmed: '직접 확정', corrected: '출처를 바로잡고 확정', declared: '붙여넣을 때 고름', property: '속성에 표시됨', thought: '내 생각', rewritten: '내 말로 다시 씀', recalled: '다시 떠올림', changed: '바뀐 생각' }[origin.how] : '', origin.time?.slice(0, 10), { unchecked: '미확인', checked: '출처 확인', wrong: '틀림', somewrong: '일부 틀림', somechecked: '일부 확인' }[state]].filter(Boolean).join(' · ');
 }
+/** The label at the start of a text. Its sentences can differ in state, so it speaks for the whole text. */
+export const describeText = (mark, origins) => describe(mark, origins, origins[originOf(mark)]?.about);
+/** Marks that differ only in the state shown belong to one text, which gets one label. */
+export const textOf = (mark, origins) => mark && (origins[originOf(mark)]?.base ?? mark);
 
 // ── The `authorship` property ──────────────────────────────────────────────
 /** The value other apps should see, or null when the note does not need one. */

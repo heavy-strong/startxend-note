@@ -3,7 +3,7 @@
 import { invertedEffects } from '@codemirror/commands';
 import { Annotation, EditorState, Facet, StateEffect, StateField, Transaction } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin } from '@codemirror/view';
-import { confirmation, correction, describe, each, editedSentences, fill, follow, kindOf, lengthOf, markAt, MINE, newId, originOf, paint, shared, slice, splice, UNKNOWN } from './core.js';
+import { confirmation, correction, describe, describeText, each, editedSentences, fill, follow, kindOf, lengthOf, markAt, MINE, newId, originOf, paint, shared, slice, splice, textOf, UNKNOWN } from './core.js';
 
 /**
  * Where text came from when the app itself inserted it: `{ kind, runs?, origins? }`.
@@ -325,18 +325,21 @@ export function correctOrigin(view, from, to) { return decide(view, correction(v
 
 // ── Display ────────────────────────────────────────────────────────────────
 const NAMES = { m: 'me', a: 'ai', q: 'quote', u: 'unknown' };
-const inline = new Map(), attribute = (kind, title) => { const key = kind + title; let mark = inline.get(key); if (!mark) { if (inline.size > 500) inline.clear(); inline.set(key, mark = Decoration.mark({ class: 'from-' + NAMES[kind], attributes: { title } })); } return mark; };
+/** Marks to show instead of the real ones, for example with the state of each AI text in its origin. */
+export const shownMarks = Facet.define({ combine: values => values[0] ?? null });
+const shown = state => state.facet(shownMarks) ?? state.field(marks);
+const inline = new Map(), attribute = (kind, title, state = '') => { const key = kind + state + title; let mark = inline.get(key); if (!mark) { if (inline.size > 500) inline.clear(); inline.set(key, mark = Decoration.mark({ class: 'from-' + NAMES[kind] + (state === 'wrong' ? ' ai-wrong' : ''), attributes: { title } })); } return mark; };
 /** One range for ranges over or beside each other. More than one mark there breaks the text that an input method is composing. */
 export function stretches(ranges) { const list = []; for (const { from, to } of [...ranges].sort((a, b) => a.from - b.from)) { const last = list.at(-1); if (last && from <= last.to) last.to = Math.max(last.to, to); else list.push({ from, to }); } return list; }
 /** `skip(state, view)` gives the length of the properties, which show no marks. */
 function decorate(view, skip) {
-  const { state } = view, value = state.field(marks), { runs, origins } = value, start = skip(state, view), result = [], spans = [];
+  const { state } = view, value = shown(state), { runs, origins } = value, start = skip(state, view), result = [], spans = [];
   for (const range of view.visibleRanges) {
     const from = Math.max(start, state.doc.lineAt(range.from).from), to = state.doc.lineAt(range.to).to;
     if (from >= to) continue;
     // One pass over the runs, however many lines are on the screen.
     const parts = slice(runs, from, to), text = state.doc.sliceString(from, to), edited = editedSentences(text, 0, { runs: parts, origins });
-    let before = from ? markAt(runs, from - 1) : null, at = 0, part = 0, used = 0, e = 0;
+    let before = from ? textOf(markAt(runs, from - 1), origins) : null, at = 0, part = 0, used = 0, e = 0;
     for (const line of text.split('\n')) {
       const end = at + line.length, pieces = [], kept = [];
       while (part < parts.length) { const left = parts[part][0] - used, take = Math.min(left, end - at - pieces.reduce((n, p) => n + p[0], 0)); if (take > 0) pieces.push([take, parts[part][1]]); if (take === left) { part++; used = 0; } else { used += take; break; } }
@@ -345,17 +348,17 @@ function decorate(view, skip) {
         while (e < edited.length && edited[e].to <= at) e++;
         const changed = []; for (let i = e; i < edited.length && edited[i].from < end; i++) changed.push(edited[i]);
         const told = pieces.map(([, mark]) => mark).filter(mark => ['a', 'q'].includes(kindOf(mark)));
-        const first = told.find(mark => mark !== before);
-        const label = [first ? describe(first, origins) : '', changed.length ? 'AI 글을 고침' : ''].filter(Boolean).join(' · ');
+        const first = told.find(mark => textOf(mark, origins) !== before);
+        const label = [first ? describeText(first, origins) : '', changed.length ? 'AI 글을 고침' : ''].filter(Boolean).join(' · ');
         if (main !== MINE || kinds.size > 1) {
           result.push(Decoration.line({ class: `line-from-${NAMES[main]}${kinds.size > 1 ? ' line-mixed' : ''}`, attributes: label ? { 'data-from': label } : {} }).range(from + at));
         }
         let position = from + at;
         let open = null; // Two texts with the same label are one mark.
-        for (const [length, mark] of pieces) { const kind = kindOf(mark), value = kind !== MINE || kinds.size > 1 ? attribute(kind, describe(mark, origins)) : null; if (value && open?.value === value) open.to += length; else { open = value && { value, from: position, to: position + length }; if (open) kept.push(open); } position += length; }
+        for (const [length, mark] of pieces) { const kind = kindOf(mark), value = kind !== MINE || kinds.size > 1 ? attribute(kind, describe(mark, origins), origins[originOf(mark)]?.state) : null; if (value && open?.value === value) open.to += length; else { open = value && { value, from: position, to: position + length }; if (open) kept.push(open); } position += length; }
         for (const { value, from: a, to: b } of kept) result.push(value.range(a, b));
         spans.push(...stretches(changed.map(item => ({ from: from + Math.max(at, item.from), to: from + Math.min(end, item.to) }))));
-        before = told.at(-1) ?? pieces.at(-1)?.[1];
+        before = textOf(told.at(-1) ?? pieces.at(-1)?.[1], origins);
       }
       // The line break itself
       if (part < parts.length) { used++; if (used === parts[part][0]) { part++; used = 0; } }
@@ -366,7 +369,7 @@ function decorate(view, skip) {
 }
 const display = skip => ViewPlugin.define(view => ({
   shown: decorate(view, skip),
-  update(update) { if (update.docChanged || update.viewportChanged || update.startState.field(marks) !== update.state.field(marks)) this.shown = decorate(update.view, skip); },
+  update(update) { if (update.docChanged || update.viewportChanged || shown(update.startState) !== shown(update.state)) this.shown = decorate(update.view, skip); },
 }), { provide: plugin => ['kinds', 'edited'].map(name => EditorView.decorations.of(view => view.plugin(plugin)?.shown[name] ?? Decoration.none)) }); // Apart, so that one is always inside the other.
 
 /**

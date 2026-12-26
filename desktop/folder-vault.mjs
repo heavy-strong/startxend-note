@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { claimsHuman } from '../notes.js';
 import { decodeFile, encodeText } from '../shared/filetext.js';
+import { holds, mergeGrowth, readGrowth } from '../shared/growth.js';
 import { isHidden, pathKey, safeName, titleOf, folderOf, uniqueName } from '../shared/names.js';
 
 const HISTORY_DAYS = 14;
@@ -45,6 +46,7 @@ export class FolderVault {
     this.pending = new Set(); this.rescan = false; this.timer = null; this.working = null;
     this.records = new Map(); // relative path → hash of the record file we last read or wrote
     this.pendingRecords = new Set();
+    this.growthSeen = new Map(); this.pendingGrowth = false; // name below `.folio/growth` → stamp of the file we last read or wrote
     this.late = new Map(); // links to replaced files that another program may still be writing
   }
 
@@ -198,6 +200,62 @@ export class FolderVault {
     return null;
   }
 
+  // ── Thoughts, checks and questions (docs/growth.md) ──────────────────────
+  growthFile(rel) { return this.recordFile(rel, 'growth'); }
+  growthNames() { const top = path.join(this.own, 'growth'); if (!this.ownStat(this.own) || !this.ownStat(top)) return []; return fs.readdirSync(top, { recursive: true, withFileTypes: true }).filter(item => item.isFile() && item.name.endsWith('.json')).map(item => path.relative(top, path.join(item.parentPath, item.name))); }
+  noteGrowth(full) { this.growthSeen.set(path.relative(path.join(this.own, 'growth'), full), FolderVault.stamp(fs.statSync(full))); }
+  /** The entries in a file, or null if there is none. A file that is there but cannot be understood is an error. */
+  loadGrowth(full) {
+    if (!fs.existsSync(full)) return null;
+    this.noteGrowth(full); // Before reading: a change in between is then noticed.
+    const value = readGrowth(this.readJson(full, { strict: true })?.value);
+    if (!value) throw new Error(`${path.relative(this.root, full)} 파일을 읽을 수 없어 그대로 두었습니다.`);
+    return value;
+  }
+  /** Add the caller's entries to those on disk. Returns everything that is there now. */
+  saveGrowth(rel, value) {
+    if (!fs.existsSync(this.file(rel))) return { missing: true };
+    return this.recordWork(() => {
+      const full = this.growthFile(rel), there = this.loadGrowth(full), growth = mergeGrowth(there, readGrowth(value));
+      if (!holds(there, growth)) { this.writeJson(full, growth); this.noteGrowth(full); this.recordWork(() => this.watchRecords()); }
+      return { growth };
+    });
+  }
+  moveGrowth(from, to) {
+    const old = this.growthFile(from); if (!fs.existsSync(old)) return;
+    const next = this.growthFile(to), there = fs.statSync(next, { throwIfNoEntry: false }); if (there && there.ino !== fs.statSync(old).ino) this.asideGrowth(to);
+    fs.mkdirSync(path.dirname(next), { recursive: true, mode: 0o700 }); fs.renameSync(old, next); this.noteGrowth(next);
+  }
+  /** Another note had this name before. Its file is kept, but not for the note that has the name now. */
+  asideGrowth(rel) {
+    const old = this.growthFile(rel); if (!fs.existsSync(old)) return;
+    const stem = [...path.basename(old, '.json')]; while (Buffer.byteLength(stem.join('')) > 200) stem.pop();
+    const next = path.join(path.dirname(old), `${stem.join('')}~before-${randomUUID().slice(0, 8)}.json`); moveNew(old, next); return path.relative(path.join(this.own, 'growth'), next);
+  }
+  /** Gives notes their entries. Returns `{ name, growth }` for files whose note is not in `known`. */
+  attachGrowth(notes, known = notes.map(note => note.path)) {
+    const left = new Map(this.growthNames().map(name => [pathKey(name), name])), lost = []; if (!left.size) return lost;
+    const wanted = new Set(notes);
+    for (const rel of known) left.delete(pathKey(this.recordName(rel)));
+    for (const note of wanted) this.recordWork(() => { const growth = this.loadGrowth(this.growthFile(note.path)); if (growth) note.growth = growth; });
+    for (const name of left.values()) this.recordWork(() => { const growth = this.loadGrowth(this.inside(path.join('.folio/growth', name))); if (growth) lost.push({ name, growth }); });
+    return lost;
+  }
+  /** The page found out which note a file without one belongs to. */
+  adoptGrowth(name, rel) {
+    return this.recordWork(() => {
+      const from = this.inside(path.join('.folio/growth', name)), growth = this.loadGrowth(from); if (!growth) return {};
+      const saved = this.saveGrowth(rel, growth); if (saved.growth && from !== this.growthFile(rel)) fs.rmSync(from, { force: true });
+      return saved;
+    });
+  }
+  /** Files another program wrote since we last looked. */
+  newGrowth() {
+    const top = path.join(this.own, 'growth'), changed = new Set(this.growthNames().filter(name => { const stat = fs.statSync(path.join(top, name), { throwIfNoEntry: false }); return stat && this.growthSeen.get(name) !== FolderVault.stamp(stat); }).map(pathKey));
+    if (!changed.size) return [];
+    return [...this.known.keys()].filter(rel => changed.has(pathKey(this.recordName(rel)))).flatMap(rel => { const { growth } = this.recordWork(() => ({ growth: this.loadGrowth(this.growthFile(rel)) })); return growth ? [{ path: rel, growth }] : []; });
+  }
+
   // ── Unsaved text in other programs (docs/drafts.md) ─────────────────────
   /** Does another program hold text for this note that is not in the file yet? */
   hasDraft(rel) {
@@ -259,12 +317,13 @@ export class FolderVault {
     const notes = await this.readNotes(files);
     this.recordWork(() => this.markFirst(notes));
     await this.attachRecords(notes).catch(error => this.onError(error));
+    let lostGrowth = []; this.recordWork(() => { lostGrowth = this.attachGrowth(notes); });
     this.recordWork(() => this.watchRecords());
     this.ready = true;
     // macOS drops events for a short time after a watcher starts, so look once more.
     this.settling = setTimeout(() => { if (!this.closed) void this.refresh(); }, 1000);
     if (this.pending.size || this.rescan) this.schedule();
-    return { root: this.root, name: path.basename(this.root), notes, folders, starred: this.readState().starred, trash: this.listTrash() };
+    return { root: this.root, name: path.basename(this.root), notes, folders, starred: this.readState().starred, trash: this.listTrash(), lostGrowth };
   }
   async readNotes(files) {
     const notes = [];
@@ -360,6 +419,7 @@ export class FolderVault {
         moveNew(temp, full); // Fails if the name was taken meanwhile.
       } catch (error) { if (error.code !== 'EEXIST' || exact) throw error; taken.add(pathKey(name + '.md')); continue; }
       finally { fs.rmSync(temp, { force: true }); }
+      if (this.ready) this.recordWork(() => this.asideGrowth(rel));
       const kept = record && this.recordWork(() => this.writeRecord(rel, record));
       return { ...this.read(rel), ...kept };
     }
@@ -387,6 +447,7 @@ export class FolderVault {
     const known = this.known.get(rel);
     this.known.delete(rel);
     if (known) this.known.set(target, known);
+    this.recordWork(() => this.moveGrowth(rel, target));
     return { path: target, ...this.recordWork(() => this.moveRecord(rel, target)) };
   }
 
@@ -446,11 +507,13 @@ export class FolderVault {
     if (file.hash !== baseHash) return { conflict: true, file: this.outside(rel, file, current) };
     const id = randomUUID(), dir = this.ownFolder('trash');
     let record = known ? this.fileRecord(known) : undefined; if (!record) this.recordWork(() => { record = this.readJson(this.recordFile(rel))?.value; });
-    fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify({ path: rel, deletedAt: Date.now(), record }), { mode: 0o600 });
+    let growth; this.recordWork(() => { growth = this.loadGrowth(this.growthFile(rel)) ?? undefined; });
+    fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify({ path: rel, deletedAt: Date.now(), record, growth }), { mode: 0o600 });
     fs.renameSync(this.file(rel), path.join(dir, id + '.md'));
     this.known.delete(rel); this.records.delete(rel);
     this.recordWork(() => { fs.rmSync(this.recordFile(rel), { force: true }); });
-    return { item: { ...file, id, record, deletedAt: Date.now() } };
+    if (growth) this.recordWork(() => { fs.rmSync(this.growthFile(rel), { force: true }); });
+    return { item: { ...file, id, record, growth, deletedAt: Date.now() } };
   }
   trashFile(id, extension) { if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error('휴지통 항목이 올바르지 않습니다.'); return path.join(this.ownFolder('trash'), id + extension); }
   listTrash() {
@@ -459,7 +522,7 @@ export class FolderVault {
     return names.filter(name => name.endsWith('.json')).flatMap(name => {
       try {
         const id = name.slice(0, -5), meta = JSON.parse(fs.readFileSync(this.trashFile(id, '.json'), 'utf8')), found = this.readBytes(this.trashFile(id, '.md'));
-        return found ? [{ ...this.describe(String(meta.path), found.bytes, found.stat), id, record: meta.record, deletedAt: meta.deletedAt }] : [];
+        return found ? [{ ...this.describe(String(meta.path), found.bytes, found.stat), id, record: meta.record, growth: readGrowth(meta.growth) ?? undefined, deletedAt: meta.deletedAt }] : [];
       } catch { return []; }
     });
   }
@@ -473,8 +536,10 @@ export class FolderVault {
     const rel = (item.folder ? item.folder + '/' : '') + name + '.md';
     moveNew(this.trashFile(id, '.md'), this.file(rel));
     const kept = item.record && this.recordWork(() => { this.records.set(rel, this.writeJson(this.recordFile(rel), item.record)); });
-    fs.rmSync(this.trashFile(id, '.json'), { force: true });
-    return { ...this.read(rel), record: item.record, ...kept };
+    this.recordWork(() => this.asideGrowth(rel));
+    const back = item.growth ? this.saveGrowth(rel, item.growth) : {};
+    if (!back.recordFailed) fs.rmSync(this.trashFile(id, '.json'), { force: true }); // Without its note it is not listed, but nothing is lost.
+    return { ...this.read(rel), record: item.record, growth: item.growth, ...kept };
   }
   async purge(id) { await this.discard(this.trashFile(id, '.md')); fs.rmSync(this.trashFile(id, '.json'), { force: true }); }
   readState() { try { this.ownStat(path.join(this.own, 'state.json')); const state = JSON.parse(fs.readFileSync(path.join(this.own, 'state.json'), 'utf8')); return { ...state, starred: Array.isArray(state.starred) ? state.starred.filter(item => typeof item === 'string') : [] }; } catch { return { starred: [] }; } }
@@ -500,7 +565,7 @@ export class FolderVault {
   watchFolder(folder, recursive) {
     const watcher = fs.watch(path.join(this.root, folder), { recursive }, (_event, name) => {
       if (name === null) this.rescan = true;
-      else { const rel = path.join(folder, name).split(path.sep).join('/'); if (rel.startsWith('.folio/authorship/')) { if (!rel.endsWith('.json') && process.platform === 'linux') this.watchRecords(); if (rel.endsWith('.json')) this.pendingRecords.add(rel.slice(18)); else return; } else if (isHidden(rel)) return; else this.pending.add(rel); }
+      else { const rel = path.join(folder, name).split(path.sep).join('/'); if (rel.startsWith('.folio/growth/')) { if (!rel.endsWith('.json')) { if (process.platform === 'linux') this.recordWork(() => this.watchRecords()); return; } this.pendingGrowth = true; } else if (rel.startsWith('.folio/authorship/')) { if (!rel.endsWith('.json') && process.platform === 'linux') this.watchRecords(); if (rel.endsWith('.json')) this.pendingRecords.add(rel.slice(18)); else return; } else if (isHidden(rel)) return; else this.pending.add(rel); }
       this.schedule();
     });
     watcher.on('error', error => { if (recursive || !gone(error)) this.onError(error); });
@@ -514,8 +579,10 @@ export class FolderVault {
   /** Only needed on Linux, see watchFolder. */
   watchRecords() {
     if (process.platform !== 'linux' || this.closed || !this.watchers) return;
-    const top = '.folio/authorship'; this.ownFolder('authorship');
-    for (const entry of [top, ...fs.readdirSync(path.join(this.root, top), { recursive: true, withFileTypes: true }).filter(item => item.isDirectory()).map(item => path.relative(this.root, path.join(item.parentPath, item.name)))]) if (!this.watchers.has(entry)) try { this.watchFolder(entry, false); this.rescan = true; } catch (error) { if (!gone(error)) this.onError(error); }
+    for (const name of ['authorship', 'growth']) {
+      const top = '.folio/' + name; this.ownFolder(name);
+      for (const entry of [top, ...fs.readdirSync(path.join(this.root, top), { recursive: true, withFileTypes: true }).filter(item => item.isDirectory()).map(item => path.relative(this.root, path.join(item.parentPath, item.name)))]) if (!this.watchers.has(entry)) try { this.watchFolder(entry, false); this.rescan = true; } catch (error) { if (!gone(error)) this.onError(error); }
+    }
   }
   schedule(delay = 40) { this.timer ??= setTimeout(() => { this.timer = null; void this.check(); }, delay); }
   /** Look at the whole folder again, for example when the window gets focus. */
@@ -549,7 +616,7 @@ export class FolderVault {
     const recordNames = new Set([...this.pendingRecords].map(pathKey)); this.pendingRecords.clear();
     let scan = this.rescan; this.rescan = false;
     const everything = scan;
-    const change = { changed: [], added: [], removed: [], renamed: [], records: [], folders: null };
+    const change = { changed: [], added: [], removed: [], renamed: [], records: [], growth: [], folders: null }, growth = this.pendingGrowth || scan; this.pendingGrowth = false;
     for (const rel of names) {
       if (this.known.has(rel) && fs.existsSync(path.join(this.root, rel))) { const file = await this.attempt(rel, () => this.changed(rel)); if (file) change.changed.push(file); }
       else scan = true;
@@ -571,7 +638,7 @@ export class FolderVault {
         if (same >= 0) {
           const [[from, known]] = missing.splice(same, 1);
           this.known.delete(from);
-          this.recordWork(() => this.moveRecord(from, rel));
+          this.recordWork(() => this.moveRecord(from, rel)); this.recordWork(() => this.moveGrowth(from, rel));
           change.renamed.push({ from, to: rel });
           if (known.hash !== file.hash) change.changed.push(file);
         } else change.added.push(file);
@@ -589,7 +656,9 @@ export class FolderVault {
       this.recordWork(() => { const record = this.newRecord(rel); if (record) change.records.push({ path: rel, record }); });
     }
     for (const file of change.changed) this.recordWork(() => { const record = this.historyRecord(file.path, file.text); if (record) change.records.push({ path: file.path, record }); });
-    if (change.records.length || change.changed.length || change.added.length || change.removed.length || change.renamed.length || change.folders) this.onChange(change);
+    if (change.added.length) this.recordWork(() => { change.lostGrowth = this.attachGrowth(change.added, [...this.known.keys()]); });
+    if (growth) this.recordWork(() => { change.growth = this.newGrowth(); });
+    if (change.growth.length || change.records.length || change.changed.length || change.added.length || change.removed.length || change.renamed.length || change.folders) this.onChange(change);
   }
   async close() {
     this.watchers?.forEach(watcher => watcher.close()); clearTimeout(this.timer); clearTimeout(this.settling);

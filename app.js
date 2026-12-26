@@ -4,6 +4,7 @@ import { answerPaste, confirmMine, correctOrigin, updateOrigin } from './authors
 import { escapeHTML as esc, markdown } from './markdown.js';
 import { backlinks, buildIndex, dailyTemplate, folderTree, frontmatter, hasTag, inFolder, info, linkable, norm, renameLinks, resolve, search as searchNotes, snippet, templateChanges, templates } from './notes.js';
 import { createEditor, format } from './editor.js';
+import { createGrowth } from './growth-view.js';
 import { NoteStore } from './store.js';
 import { decodeText } from './text.js';
 import { planConversion } from './shared/convert.js';
@@ -34,6 +35,7 @@ const store = new NoteStore(bridge, {
   marks(note) { if (note.id === currentId && $('#editor-dialog').open) { editor.external(note.content, store.marksOf(note)); schedulePreview(); } },
   // Moving the text under a syllable that is being composed would break it.
   settled: note => note.id !== currentId || !$('#editor-dialog').open || (!editor.view.composing && editor.text === note.content),
+  growth(note) { if (note.id === currentId && $('#editor-dialog').open) schedulePreview(); else refreshSoon(); },
   list() { index = buildIndex(active()); if ($('#editor-dialog').open) { refreshSide(); showPlace(); } else render(); },
   status(kind, error) { $('#save-status').textContent = { saving: '저장 중…', saved: '저장됨', error: '저장 실패' }[kind]; $('#save-status').title = error?.message ?? ''; if (kind === 'error') toast('저장하지 못했습니다. 잠시 후 다시 시도합니다. ' + message(error)); },
   notice(text) { if (!ready) told.push(text); toast(text, 7000); },
@@ -55,18 +57,19 @@ function toast(text, time = 3500, action = null) { const el = $('#toast'); el.te
 const attempt = async work => { try { return await work(); } catch (error) { toast(message(error)); return undefined; } };
 
 // ── List ───────────────────────────────────────────────────────────────────
-const sectionTitle = () => ({ all: '모든 노트', star: '즐겨찾기', daily: '일일 노트', graph: '그래프 뷰', trash: '휴지통', folder: filter, tag: '# ' + filter })[section];
+const sectionTitle = () => ({ all: '모든 노트', star: '즐겨찾기', daily: '일일 노트', graph: '그래프 뷰', growth: '돌아보기', trash: '휴지통', folder: filter, tag: '# ' + filter })[section];
 function render() {
   index = buildIndex(active());
   const notes = active(), trash = store.notes.filter(note => note.deleted);
-  const nav = [['all', '▤', '모든 노트', notes.length], ['star', '☆', '즐겨찾기', notes.filter(note => note.star).length], ['daily', '▦', '일일 노트', ''], ['graph', '♧', '그래프 뷰', ''], ['trash', '♲', '휴지통', trash.length]];
+  const nav = [['all', '▤', '모든 노트', notes.length], ['star', '☆', '즐겨찾기', notes.filter(note => note.star).length], ['daily', '▦', '일일 노트', ''], ['graph', '♧', '그래프 뷰', ''], ['growth', '↺', '돌아보기', growth?.today() || ''], ['trash', '♲', '휴지통', trash.length]];
   $('#navigation').innerHTML = nav.map(([id, icon, label, count]) => `<button data-section="${id}" class="${section === id ? 'active' : ''}"><span class="nav-icon">${icon}</span>${label}<span>${count}</span></button>`).join('');
   $('#folders').innerHTML = folderTree(store, notes).map(f => `<button class="folder-button ${section === 'folder' && filter === f.path ? 'active' : ''}" data-folder="${esc(f.path)}" title="${esc(f.path)}" style="padding-left:${12 + f.depth * 14}px"><span>▱</span><b>${esc(f.name)}</b><span>${f.count}</span></button>`).join('');
   const tags = [...new Map(notes.flatMap(note => info(note).tags.map(tag => [norm(tag), tag]))).values()].sort((a, b) => a.localeCompare(b, 'ko'));
   $('#tags').innerHTML = tags.map(tag => `<button class="tag ${section === 'tag' && norm(filter) === norm(tag) ? 'active' : ''}" data-tag="${esc(tag)}"># ${esc(tag)}</button>`).join('');
   $('#tag-count').textContent = tags.length; $('#total-notes').textContent = notes.length + '개의 노트';
   $('#page-title').innerHTML = esc(sectionTitle()) + '<span class="heading-dot">.</span>'; $('#current-section').textContent = sectionTitle();
-  $('#dashboard').hidden = section !== 'all'; $('#confirm-folder').hidden = section !== 'folder'; $('#graph-view').hidden = section !== 'graph'; $('#notes-grid').hidden = $('.notes-toolbar').hidden = section === 'graph';
+  $('#dashboard').hidden = section !== 'all'; $('#confirm-folder').hidden = section !== 'folder'; $('#graph-view').hidden = section !== 'graph'; $('#growth-view').hidden = section !== 'growth'; $('#notes-grid').hidden = $('.notes-toolbar').hidden = ['graph', 'growth'].includes(section);
+  if (section === 'growth') { if (growth && ready) growth.render($('#growth-view')); return; }
   const list = (section === 'trash' ? trash : notes).filter(note => ({ star: () => note.star, folder: () => inFolder(note, filter), tag: () => hasTag(note, filter), daily: () => /^\d{4}-\d{2}-\d{2}$/.test(note.title) })[section]?.() ?? true);
   list.sort((a, b) => sort === 'title' ? a.title.localeCompare(b.title, 'ko') : b[sort] - a[sort]);
   $('#note-count').textContent = list.length + '개의 노트';
@@ -91,15 +94,21 @@ function drawGraph() {
 }
 
 // ── Editor ─────────────────────────────────────────────────────────────────
+let selectFrame;
 const editor = createEditor($('#note-content'), {
   onChange(text, marks) { const note = current(); if (!note) return; store.edit(note, text, marks); schedulePreview(); },
   onPaste: askOrigin,
   onOpenLink: target => openLink(target),
-  suggest(query) {
+  onUnfold: () => growth.unfold(),
+  onSelect: () => { cancelAnimationFrame(selectFrame); selectFrame = requestAnimationFrame(() => growth.showTarget()); },
+  suggest,
+});
+function suggest(query) {
     const same = title => (index.titles.get(norm(title))?.length ?? 0) > 1;
     return searchNotes(active().filter(note => note.id !== currentId && linkable(note.title)), query, 8).filter(hit => !query.trim() || hit.score >= 500 || hit.score === 50).map(({ note }) => same(note.title) && note.folder ? `${note.folder}/${note.title}` : note.title);
-  },
-});
+}
+/** Tells the page that entries or folding changed. */
+const growth = createGrowth({ store, editor, current, active, mode: () => mode(), toast, lookup, suggest, remember, ask: (label, value) => ask(label, value), createNote: (title, text, marks) => createNote(title, text, '', marks), changed: () => { if ($('#editor-dialog').open && current()) updatePreview(); }, closed: () => { if (!$('#editor-dialog').open) render(); } });
 const trail = { back: [], forward: [] };
 const mode = () => $('.writing-area').dataset.mode;
 let previewTimer, drawTime = 0;
@@ -109,9 +118,10 @@ function updatePreview() {
   clearTimeout(previewTimer);
   const note = current(); if (!note) return;
   const start = performance.now(); requestAnimationFrame(() => setTimeout(() => { drawTime = performance.now() - start; }));
-  if (mode() !== 'edit') $('#preview').innerHTML = markdown(note.content, { lookup, marks: store.marksOf(note) });
+  const shown = growth.update(note);
+  if (mode() !== 'edit') $('#preview').innerHTML = markdown(shown.text, { lookup, marks: shown.marks });
   $('#word-count').textContent = note.content.length + '자'; showShares(note);
-  $('#outline').innerHTML = info(note).headings.map(h => `<button data-heading="${h.line}" style="padding-left:${11 + (h.level - 1) * 8}px">${esc(h.text)}</button>`).join('') || '<small>제목을 추가해 보세요</small>';
+  $('#outline').innerHTML = shown.headings.map(h => `<button data-heading="${h.line}" style="padding-left:${11 + (h.level - 1) * 8}px">${esc(h.text)}</button>`).join('') || '<small>제목을 추가해 보세요</small>';
   $('#note-tags').innerHTML = info(note).tags.map(tag => `<button class="tag" data-tag="${esc(tag)}"># ${esc(tag)}</button>`).join('') || '<small>본문에 #태그를 쓰면 여기에 모입니다</small>';
 }
 function refreshSide() {
@@ -244,6 +254,7 @@ function askOrigin(id, text) {
   bar.onclick = event => {
     const answer = event.target.closest('[data-answer]')?.dataset.answer; if (answer === undefined) return;
     const mark = answer && answerPaste(editor.view, id, { ai: 'a', quote: 'q', mine: 'm' }[answer], answer === 'ai' ? { text } : {});
+    if (mark && answer === 'ai') growth.seen(originOf(mark));
     if (!mark || answer === 'mine') return hideAsk();
     const field = answer === 'ai' ? 'tool' : 'source';
     bar.innerHTML = `<span>${LABELS[kindOf(mark)]}(으)로 표시했습니다.</span><input aria-label="${answer === 'ai' ? 'AI 도구' : '출처'}" placeholder="${answer === 'ai' ? '도구 이름 (선택)' : '책, 주소 등 (선택)'}" maxlength="200"><button data-answer="">완료</button>`; later(20_000);
@@ -290,8 +301,8 @@ async function ask(label, value = '') {
 }
 function download(name, data, type) { const url = URL.createObjectURL(new Blob([data], { type })), link = document.createElement('a'); link.href = url; link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
 let picking = 'note';
-const commands = [['새 노트', 'new', '⌘N'], ['오늘의 노트', 'daily', ''], ['템플릿 삽입', 'template', ''], ['그래프 뷰', 'graph', '⌘G'], ['편집·읽기 전환', 'mode', '⌘E'], ['출처 표시 전환', 'show', ''], ['고른 글이나 이 노트를 내 글로 확정', 'confirm', ''], ['고른 글의 출처 바로잡기', 'correct', ''], ['이 폴더를 내 글로 확정', 'confirm-folder', ''], ['내 글 확정 되돌리기', 'undo-confirm', ''], ['테마 변경', 'theme', ''], ...(desktop ? [['다른 폴더 열기', 'vaults', '']] : []), ['설정', 'settings', '⌘,']];
-const run = id => ({ new: () => createNote(), daily, template: () => showSearch('', 'template'), graph: () => { $('#editor-dialog').close(); go('graph'); }, mode: toggleMode, show: nextShow, confirm: () => $('#editor-dialog').open ? confirmHere() : toast('먼저 노트를 여세요.'), correct: correctHere, 'confirm-folder': confirmFolder, 'undo-confirm': undoConfirm, theme, vaults: showVaults, settings: () => $('#settings-dialog').showModal() })[id]?.();
+const commands = [['새 노트', 'new', '⌘N'], ['오늘의 노트', 'daily', ''], ['템플릿 삽입', 'template', ''], ['그래프 뷰', 'graph', '⌘G'], ['편집·읽기 전환', 'mode', '⌘E'], ['출처 표시 전환', 'show', ''], ['고른 글이나 이 노트를 내 글로 확정', 'confirm', ''], ['고른 글의 출처 바로잡기', 'correct', ''], ['이 폴더를 내 글로 확정', 'confirm-folder', ''], ['내 글 확정 되돌리기', 'undo-confirm', ''], ['내 생각 먼저 쓰기', 'thought', ''], ['접어 둔 AI 글 펼치기', 'unfold', ''], ['내 말로 다시 쓰기', 'rewrite', ''], ['AI 글 확인 상태: 출처 확인', 'checked', ''], ['AI 글 확인 상태: 틀림', 'wrong', ''], ['AI 글 확인 상태: 미확인', 'unchecked', ''], ['다시 떠올리기에 추가', 'recall', ''], ['생각이 바뀌었어요', 'change', ''], ['이 노트의 AI 글 접어 두기 켜기·끄기', 'fold', ''], ['돌아보기', 'growth', ''], ['테마 변경', 'theme', ''], ...(desktop ? [['다른 폴더 열기', 'vaults', '']] : []), ['설정', 'settings', '⌘,']];
+const run = id => ({ new: () => createNote(), daily, template: () => showSearch('', 'template'), graph: () => { $('#editor-dialog').close(); go('graph'); }, growth: () => { $('#editor-dialog').close(); go('growth'); }, ...Object.fromEntries(Object.entries({ thought: () => growth.thought(), unfold: () => growth.unfold(), rewrite: () => growth.rewrite(), recall: () => growth.addRecall(), change: () => growth.change(), fold: () => growth.toggleFold(), checked: () => growth.setState('checked'), wrong: () => growth.setState('wrong'), unchecked: () => growth.setState('unchecked') }).map(([name, work]) => [name, () => $('#editor-dialog').open ? work() : toast('먼저 노트를 여세요.')])), mode: toggleMode, show: nextShow, confirm: () => $('#editor-dialog').open ? confirmHere() : toast('먼저 노트를 여세요.'), correct: correctHere, 'confirm-folder': confirmFolder, 'undo-confirm': undoConfirm, theme, vaults: showVaults, settings: () => $('#settings-dialog').showModal() })[id]?.();
 function confirmFolder() {
   if (section !== 'folder') return toast('먼저 왼쪽에서 폴더를 고르세요.');
   $('#editor-dialog').close();
@@ -389,7 +400,7 @@ listen('#vault-dialog', 'cancel', event => { if (!ready) event.preventDefault();
 listen('#note-title', 'change', commitTitle);
 listen('#origin-show', 'change', event => setShow(event.target.value));
 // Pressing these must not move the caret out of the text or drop the selection.
-for (const id of ['#paste-ask', '#confirm-mine', '#correct-origin']) listen(id, 'mousedown', event => { if (event.target.tagName !== 'INPUT') event.preventDefault(); });
+for (const id of ['#paste-ask', '#confirm-mine', '#correct-origin', '#rewrite', '#add-recall']) listen(id, 'mousedown', event => { if (event.target.tagName !== 'INPUT') event.preventDefault(); });
 listen('#note-title', 'keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); editor.view.focus(); } });
 listen('#note-folder', 'change', async event => { const note = current(); await attempt(() => store.move(note, { folder: event.target.value })); showPlace(); });
 listen('#preview', 'change', event => {
@@ -415,7 +426,7 @@ document.addEventListener('keydown', event => {
   const inText = { 'mod+KeyB': () => format(editor, 'bold'), 'mod+KeyI': () => format(editor, 'italic'), 'mod+Enter': () => format(editor, 'task') };
   const inEditor = { 'mod+KeyE': toggleMode, 'mod+alt+ArrowLeft': () => navigate('back', 'forward'), 'mod+alt+ArrowRight': () => navigate('forward', 'back') };
   const anywhere = { 'mod+KeyK': () => showSearch(), 'mod+KeyO': () => showSearch(), 'mod+shift+KeyF': () => showSearch(), 'mod+KeyP': () => showSearch('>'), 'mod+KeyN': () => run('new'), 'alt+KeyN': () => run('new'), 'mod+KeyG': () => run('graph'), 'mod+Comma': () => $('#settings-dialog').open || run('settings'), 'mod+KeyS': () => attempt(async () => { await commitTitle(); await store.flush(); }) };
-  const action = (editing && editor.view.hasFocus && inText[combo]) || (editing && inEditor[combo]) || (ready && !$('#prompt-dialog').open && anywhere[combo]);
+  const action = (editing && editor.view.hasFocus && inText[combo]) || (editing && inEditor[combo]) || (ready && !$('#prompt-dialog').open && !$('#write-dialog').open && anywhere[combo]);
   if (!action) return;
   event.preventDefault(); event.stopPropagation(); if (['mod+KeyN', 'alt+KeyN', 'mod+KeyG'].includes(combo)) $('#search-dialog').close(); void action();
 }, true);

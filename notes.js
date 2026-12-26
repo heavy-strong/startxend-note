@@ -48,6 +48,23 @@ export function maskCode(content) {
   return lines.join('\n').replace(/(?<!`)(`+)(?!`)([^\n]*?[^`\n])\1(?!`)/g, blank);
 }
 
+/** For each line: which block that hides Markdown (code, comment, formula) is still open after it. */
+export function openAfter(lines, skip = 0) {
+  let fence = '', other = '';
+  return lines.map((line, i) => {
+    if (i < skip) return '';
+    const mark = !other && line.match(/^ {0,3}(?:> ?)*(`{3,}|~{3,})(.*)$/);
+    if (fence) { if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = ''; return fence; }
+    if (mark && !mark[2].includes('`')) return fence = mark[1];
+    const text = line.trim();
+    if (other) { if (text.includes(other)) other = ''; return other; }
+    for (const [start, end] of [['%%', '%%'], ['$$', '$$'], ['<!--', '-->']]) if (text.startsWith(start) && !text.slice(start.length).includes(end)) other = end;
+    return other;
+  });
+}
+/** Also a comment that starts in the middle of a line. */
+export const unclosed = text => { const seen = maskCode(text.slice(frontmatter(text).length)); return openAfter(text.split('\n'), frontmatter(text).lines).at(-1) || (seen.split('%%').length % 2 ? '' : '%%') || (seen.lastIndexOf('<!--') > seen.lastIndexOf('-->') ? '-->' : ''); };
+
 /** Without closing `#` marks. A loop, because a regular expression takes minutes on a long run of spaces. */
 function headingText(text) {
   const back = (end, chars) => { while (end > 1 && chars.includes(text[end - 1])) end--; return end; };
