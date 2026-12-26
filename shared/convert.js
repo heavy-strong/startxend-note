@@ -1,4 +1,5 @@
-import { frontmatter, retarget } from '../notes.js';
+import { retarget } from '../links.js';
+import { frontmatter } from '../notes.js';
 import { pathKey, safeFolder, safeName } from './names.js';
 
 const quote = tag => /^[\p{L}\p{N}_/-]+$/u.test(tag) && /\D/.test(tag) ? tag : JSON.stringify(tag);

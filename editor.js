@@ -9,7 +9,7 @@ import { tags } from '@lezer/highlight';
 import { authorship, marks, origin, setMarks, shownMarks } from './authorship/extension.js';
 import { edits } from './authorship/core.js';
 import { dressed } from './growth.js';
-import { linksOf } from './links.js';
+import { linksOf, WIKI_LINK } from './links.js';
 import { frontmatter } from './notes.js';
 
 /** The only way the app itself changes text. Typing and pasting go through CodeMirror directly. */
@@ -25,14 +25,14 @@ export const needsLine = state => {
   return main.empty && main.head === end && state.doc.lines > 1 && /^---[ \t]*$/.test(state.doc.lineAt(end).text) && frontmatter(state.doc.toString()).length === end;
 };
 
-const LINK = /!?\[\[([^\[\]|\n]+)(?:\|[^\[\]\n]*)?\]\]/g;
+const LINK = new RegExp('!?' + WIKI_LINK, 'g'), ONE = new RegExp('^' + WIKI_LINK);
 // Reading a link as one piece also keeps very long paragraphs fast: the parser otherwise
 // compares every closing bracket with all earlier opening ones.
 export const wikiSyntax = {
   defineNodes: [{ name: 'WikiLink', style: tags.link }],
   parseInline: [{ name: 'WikiLink', before: 'Link', parse(cx, next, pos) {
     if (next !== 91 || cx.char(pos + 1) !== 91) return -1;
-    const match = /^\[\[[^\[\]\n]+\]\]/.exec(cx.slice(pos, Math.min(cx.end, pos + 500)));
+    const match = ONE.exec(cx.slice(pos, Math.min(cx.end, pos + 500)));
     return match ? cx.addElement(cx.elt('WikiLink', pos, pos + match[0].length)) : -1;
   } }],
 };
@@ -179,7 +179,7 @@ export function createEditor(parent, { onChange, onOpenLink, suggest, onPaste, o
     },
     get marks() { return view.state.field(marks); },
     /** Change the whole text in small steps, for example after a rename. */
-    rewrite(text, kind) { const changes = edits(api.text, text); if (changes.length) applyEdit(view, changes, { kind }); },
+    rewrite(text, kind, changes = edits(api.text, text)) { if (changes.length) applyEdit(view, changes, { kind }); },
     /** `source` is `{ kind, runs, origins }` or only the kind. */
     replace(from, to, insert, source, selection) { api.change({ from, to, insert }, source, selection); },
     change(changes, source, selection) { if (readOnly) return; view.focus(); applyEdit(view, changes, typeof source === 'string' ? { kind: source } : source, { selection: selection && EditorSelection.range(...selection) }); },

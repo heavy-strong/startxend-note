@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { backlinks } from '../links.js';
-import { buildIndex, dailyTemplate, expandTemplate, folderTree, frontmatter, hasTag, info, renameLinks, resolve, search, snippet } from '../notes.js';
+import { backlinks, followNote, linksOf, resolve } from '../links.js';
+import { buildIndex, dailyTemplate, expandTemplate, folderTree, frontmatter, hasTag, info, search, snippet } from '../notes.js';
 let count = 0;
 const note = (title, content = '', extra = {}) => ({ id: 'n' + ++count, title, content, folder: '', tags: [], star: false, created: 1, updated: count, deleted: false, ...extra });
 const apply = changes => changes.forEach(({ note: n, content }) => { n.content = content; });
@@ -16,7 +16,7 @@ test('tags come from the field, properties and text, but not from code', () => {
 });
 test('links ignore code, letter case, spacing and NFC/NFD differences', () => {
   const target = note('회의록 A'.normalize('NFD')), from = note('b', '[[회의록 a]] `[[코드]]`\n~~~\n[[펜스]]\n~~~'), index = buildIndex([target, from]);
-  assert.deepEqual(info(from).links.map(l => l.target), ['회의록 a']);
+  assert.deepEqual(linksOf(from).map(l => l.address), ['회의록 a']);
   assert.equal(resolve(index, '회의록 a', from).note, target); assert.deepEqual(backlinks(index, [target, from], target), [from]);
 });
 test('links with headings, paths, aliases and .md', () => {
@@ -30,14 +30,14 @@ test('links with headings, paths, aliases and .md', () => {
 test('rename updates every link form and nothing else', () => {
   const target = note('새 이름', '[[옛 이름]] 자기 링크', { folder: '업무' });
   const from = note('from', '[[옛 이름]] [[옛 이름|별칭]] [[옛 이름#제목|x]] ![[옛 이름]] [[업무/옛 이름]] [[옛 이름 둘]] `[[옛 이름]]`');
-  const changes = renameLinks([target, from], target, '옛 이름'); assert.equal(changes.length, 2); apply(changes);
+  const changes = followNote([target, from], target, { title: '옛 이름' }); assert.equal(changes.length, 2); apply(changes);
   assert.equal(from.content, '[[새 이름]] [[새 이름|별칭]] [[새 이름#제목|x]] ![[새 이름]] [[업무/새 이름]] [[옛 이름 둘]] `[[옛 이름]]`');
   assert.equal(target.content, '[[새 이름]] 자기 링크');
 });
 test('rename leaves links to another note with the same old title and links by alias', () => {
   const mine = note('새', '', { folder: 'A' }), other = note('옛', '---\naliases: [별명]\n---', { folder: 'B' }), from = note('f', '[[옛]] [[별명]]', { folder: 'B' });
-  assert.deepEqual(renameLinks([mine, other, from], mine, '옛'), []);
-  other.title = '바뀜'; assert.deepEqual(renameLinks([mine, other, from], other, '옛').map(c => c.content), ['[[바뀜]] [[별명]]']);
+  assert.deepEqual(followNote([mine, other, from], mine, { title: '옛' }), []);
+  other.title = '바뀜'; assert.deepEqual(followNote([mine, other, from], other, { title: '옛' }).map(c => c.content), ['[[바뀜]] [[별명]]']);
 });
 test('search ranks titles first and needs every word', () => {
   const body = note('기타', '주간 회의 배포 내용'), exact = note('배포'), prefix = note('배포 절차'), other = note('회의', '점심');
@@ -60,7 +60,7 @@ test('5,000 Korean notes stay responsive', () => {
   const time = work => { const start = performance.now(); work(); return performance.now() - start; };
   notes.forEach(info); // The first parse happens once per launch.
   const index = buildIndex(notes); notes[1].title = '바뀐 제목';
-  assert.equal(renameLinks(notes, notes[1], '합성 노트 1').length, 1);
+  assert.equal(followNote(notes, notes[1], { title: '합성 노트 1' }).length, 1);
   assert.ok(time(() => search(notes, '설계 검토')) < 1000); assert.ok(time(() => backlinks(index, notes, notes[7])) < 1000);
 });
 test('long runs of brackets do not freeze parsing', () => { const start = performance.now(); info(note('x', '['.repeat(100000) + '\n' + '`'.repeat(50000) + '\n' + '``a'.repeat(5000))); assert.ok(performance.now() - start < 2000); });

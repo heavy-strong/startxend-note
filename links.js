@@ -1,9 +1,11 @@
-// Which links a note holds and where each leads (docs/graph.md). Reads what Obsidian reads: `[[note]]`,
-// `[text](folder/note.md)` and links in properties, but nothing in code, formulas, HTML or comments.
-// Pure functions. Renaming does not use this list; it has its own in notes.js.
-import { frontmatter, info, norm, resolve } from './notes.js';
+// Which links a note holds, where each leads, and how they follow when notes get another name or folder
+// (docs/graph.md). Reads what Obsidian reads: `[[note]]`, `[text](folder/note.md)` and links in properties,
+// but nothing in code, formulas, HTML or comments. Pure functions.
+import { buildIndex, frontmatter, info, norm } from './notes.js';
 
-const WIKI = /\[\[([^\[\]|\n\u2028\u2029]+)(\|[^\[\]\n\u2028\u2029]*)?\]\]/y;
+/** `[[address|name]]` as a pattern with two groups. A single bracket may stand inside: `[[[a]]` leads to `[a`. */
+export const WIKI_LINK = /\[\[((?:(?!\[\[|\]\])[^|\n\u2028\u2029])+)(?:\|((?:(?!\[\[|\]\])[^\n\u2028\u2029])*))?\]\]/.source;
+const WIKI = new RegExp(WIKI_LINK, 'y');
 /** Same length, with one kind of line end. Nothing else ends a line: U+2028, a form feed or NUL is a sign like any other, so below `.` needs the flag `s` and `\s` is not used for the shape of a line. */
 const flat = text => text.replace(/\r\n/g, ' \n').replaceAll('\r', '\n');
 const FILE = /\.(?:png|jpe?g|jfif|gif|svg|webp|bmp|avif|hei[cf]|tiff?|ico|psd|pdf|mp[34]|m4[av]|wav|webm|og[agv]|3gp|flac|mov|mkv|avi|opus|aac|docx?|xlsx?|pptx?|hwpx?|od[tsp]|rtf|txt|[ct]sv|json|xml|ya?ml|html?|css|zip|7z|rar|tar|gz|dmg|epub|canvas|excalidraw|base)$/i;
@@ -116,15 +118,16 @@ const whole = note => (note.folder ? norm(note.folder) + '/' : '') + info(note).
 /**
  * The note at `path`, by Obsidian's rule: `/` and `./`, `../` below a folder say exactly where. Otherwise the path from the
  * top comes first, then paths that end like this in the folder of `from` and below, then anywhere; the shortest wins.
+ * Of two that are equally long Obsidian takes the one it happened to read first; here it is the first by name, or none if `sure`.
  */
-export function noteAt(index, path, from) {
+export function noteAt(index, path, from, sure = false) {
   let want = norm(path), exact = want.startsWith('/'), folder = from?.folder ? norm(from.folder) : ''; const lead = want.match(/^(?:\.\/)?(?:\.\.\/)*/)[0];
   if (exact) want = want.slice(1);
   else if (lead) { folder = folder.split('/').slice(0, Math.max(0, folder.split('/').length - lead.split('../').length + 1)).join('/'); want = (folder && folder + '/') + want.slice(lead.length); exact = Boolean(folder); }
   const here = folder && folder + '/', better = (a, b) => a[0].length - b[0].length || (a[0] < b[0] ? -1 : 1);
   for (const name of want.endsWith('.md') ? [want.slice(0, -3), want] : [want]) {
-    const all = (index.titles.get(name.slice(name.lastIndexOf('/') + 1)) ?? none).map(note => [whole(note), note]), top = all.find(([at]) => at === name); if (top) return top[1]; if (exact) continue;
-    const ends = all.filter(([at]) => at.endsWith(name)), near = ends.filter(([at]) => at.startsWith(here)), [first] = (near.length ? near : ends).sort(better); if (first) return first[1];
+    const all = [...index.titles.get(name.slice(name.lastIndexOf('/') + 1)) ?? none, ...name.includes('/') && index.titles.get(name) || none].map(note => [whole(note), note]), top = all.filter(([at]) => at === name); if (top.length) return sure && top.length > 1 ? null : top[0][1]; if (exact) continue;
+    const ends = all.filter(([at]) => at.endsWith(name)), near = ends.filter(([at]) => at.startsWith(here)), [first, second] = (near.length ? near : ends).sort(better); if (first) return sure && second?.[0].length === first[0].length ? null : first[1];
   }
   return null;
 }
@@ -135,18 +138,86 @@ function wanted(path, from) {
   for (const step of path.replace(/\.md$/i, '').split('/')) if (step === '..') steps.pop(); else if (step && step !== '.') steps.push(step);
   return { title: steps.at(-1) ?? '', target: (steps.length === 1 && /^\.*\//.test(path) ? '/' : '') + steps.join('/') };
 }
-/** Where a link leads: `{ note, heading, title, target }`. `note` is null when there is none yet; `target` is then what to make. */
-export function leadsTo(index, { how, address }, from) {
+/**
+ * Where a link leads: `{ note, path, heading, title, target, byAlias }`. `note` is null when there is none yet; `target` is
+ * then what to make. `path` is the part before the heading. A wiki link may also use an alias, or a name with `#` in it.
+ */
+export function leadsTo(index, { how, address }, from, sure = false) {
   if (how === 'markdown') {
-    const place = noteAddress(address); if (!place) return { note: null, heading: '', title: '', target: '' };
-    const { path, heading } = place; return path ? { note: noteAt(index, path, from), heading, ...wanted(path, from) } : { note: from ?? null, heading, title: '', target: '#' + heading };
+    const place = noteAddress(address); if (!place) return { note: null, path: '', heading: '', title: '', target: '', byAlias: false };
+    const { path, heading } = place; return path ? { note: noteAt(index, path, from, sure), path, heading, byAlias: false, ...wanted(path, from) } : { note: from ?? null, path, heading, title: '', target: '#' + heading, byAlias: false };
   }
-  const target = address.trim(), hit = resolve(index, target, from), path = target.split('#')[0].trim(); if (hit.note || !/\/|\.md$/i.test(path)) return { ...hit, target };
-  return { ...hit, note: noteAt(index, path, from), target, ...(/^\.\.?\//.test(path) && wanted(path, from)) };
+  const target = address.trim(), at = target.indexOf('#'), named = at >= 0 && noteAt(index, target, from, sure); if (named) return { note: named, path: target, heading: '', title: named.title, target, byAlias: false };
+  const path = at < 0 ? target : target.slice(0, at).trim(), heading = at < 0 ? '' : target.slice(at + 1).split('#').at(-1).trim(); if (!path) return { note: from ?? null, path, heading, title: '', target, byAlias: false };
+  const note = noteAt(index, path, from, sure), other = note ? null : index.aliases.get(norm(path).replace(/\.md$/, '')) ?? none, made = wanted(path, from);
+  return { note: note ?? (other.length > 1 ? other.reduce((a, b) => whole(a).length < whole(b).length || whole(a).length === whole(b).length && whole(a) < whole(b) ? a : b) : other[0] ?? null), path, heading, title: made.title, target: /^\.\.?\//.test(path) ? made.target : target, byAlias: !note && other.length > 0 };
 }
+/** The same for the text between `[[` and `]]`. */
+export const resolve = (index, target, from) => leadsTo(index, { how: 'wiki', address: target }, from);
+
+/** The name a link uses, for a quick look whether it can concern a note at all. */
+const told = link => link.text ??= norm(link.how === 'markdown' ? noteAddress(link.address).path : link.address);
 /** Notes that link to `note`. Most links hold neither its name nor an alias, so they are not followed. */
 export function backlinks(index, notes, note) {
   const names = [info(note).lowerTitle, ...info(note).aliases.map(norm)];
-  const told = link => link.text ??= norm(link.how === 'markdown' ? noteAddress(link.address).path : link.address);
   return notes.filter(other => other !== note && linksOf(other).some(link => names.some(name => told(link).includes(name)) && leadsTo(index, link, other).note === note));
+}
+
+/** `folder/title` as seen from another folder, with `../` where needed. */
+function relative(to, from) {
+  const a = from ? from.split('/') : [], b = to.split('/'); let same = 0; while (same < a.length && same < b.length - 1 && norm(a[same]) === norm(b[same])) same++;
+  return '../'.repeat(a.length - same) + b.slice(same).join('/');
+}
+/** Is this the path from the folder of the note, as other programs read it, too? */
+const isBeside = (path, note, from) => norm(path).replace(/\.md$/, '').replace(/^\.\//, '') === norm(relative((note.folder ? note.folder + '/' : '') + note.title, from.folder));
+/** Ways to write the path to `note` in a link of `from`: first in the style of the old path, then more exact ones. */
+function ways(path, note, from, beside) {
+  const full = (note.folder ? note.folder + '/' : '') + note.title.trim(), near = relative(full, from.folder), dotted = near.startsWith('../') ? near : './' + near, top = '/' + full, found = beside ? path.startsWith('./') ? [dotted] : [near, dotted] : [];
+  if (/^\.\.?\//.test(path)) found.push(path.startsWith('./') ? dotted : near, dotted);
+  else if (path.startsWith('/')) found.push(top);
+  else if (!path.includes('/')) found.push(note.title.trim());
+  else found.push(path.slice(0, path.lastIndexOf('/') + 1) + note.title.trim());
+  return [...found, full, dotted, top];
+}
+/** The path as it stands in the address of a Markdown link. Letters are escaped only where the old address did so. */
+function escaped(path, raw, angle) {
+  if (angle) return path.replace(/[%#<>\\]/g, sign => encodeURIComponent(sign));
+  const letters = /%[89a-f][\da-f]/i.test(raw); return path.replace(letters ? /[^\w./~!*'-]/gu : /[\s%#<>()[\]\\|]/g, sign => '()'.includes(sign) ? '%' + sign.charCodeAt(0).toString(16) : encodeURIComponent(sign));
+}
+/** The text for the path of one link so that it leads to `goal`, or null when there is no way to write it. */
+function rewritten(link, raw, hit, goal, from, after, property, beside) {
+  const markdown = link.how === 'markdown', angle = raw.startsWith('<'), ending = /\.md$/i.test(hit.path) ? '.md' : '', list = hit.byAlias ? ways(goal.title, goal, from) : ways(hit.path, goal, from, beside);
+  for (const sure of [true, false]) for (const end of ending ? [ending] : ['', '.md']) for (const way of list) {
+    const path = way + end, text = markdown ? escaped(path, raw, angle) : path; if (property && text.includes(property) || !markdown && /\[\[|\]\]|\]$|[|\n]/.test(path)) continue;
+    const next = leadsTo(after, { how: link.how, address: text + (!markdown && hit.heading ? '#' + hit.heading : '') }, from, sure); if (next.note === goal && !next.byAlias && (markdown || next.heading === hit.heading)) return text;
+  }
+  return null;
+}
+/**
+ * New contents for notes as `{ note, content, changes }`, so that each link still leads to the note it led to. `notes` have their old names and folders;
+ * `moved` maps a note to `{ title, folder }`. Only the path in a link changes: style, heading and shown name stay.
+ */
+export function retarget(notes, moved) {
+  const before = buildIndex(notes), now = new Map([...moved].map(([note, place]) => [note, { ...note, title: place.title ?? note.title, folder: place.folder ?? note.folder }])), after = buildIndex(notes.map(note => now.get(note) ?? note)), changed = [];
+  const names = moved.size > 20 ? null : [...new Set([...now].flatMap(pair => pair.map(note => norm(note.title))))];
+  for (const item of notes) {
+    const from = now.get(item) ?? item, away = from.folder !== item.folder, { content } = item, changes = [];
+    for (const link of linksOf(item)) {
+      if (names && !away && !names.some(name => told(link).includes(name))) continue;
+      const hit = leadsTo(before, link, item); if (!hit.note || !hit.path) continue;
+      const goal = now.get(hit.note) ?? hit.note, clear = leadsTo(before, link, item, true).note === hit.note, next = leadsTo(after, link, from, clear), beside = link.how === 'markdown' && isBeside(hit.path, hit.note, item); if (next.note === goal && (!beside || isBeside(hit.path, goal, from)) && next.heading === hit.heading && (hit.byAlias || goal.title === hit.note.title)) continue;
+      const raw = content.slice(link.start, link.end), angle = raw.startsWith('<'), start = link.start + (link.how === 'markdown' ? Number(angle) : raw.length - raw.trimStart().length), cross = link.how === 'markdown' ? raw.indexOf('#') : -1;
+      const end = link.how !== 'markdown' ? start + hit.path.length : cross >= 0 ? link.start + cross : link.end - Number(angle), property = link.start < info(item).front.length ? content[link.from - 1] : '';
+      const text = rewritten(link, raw, hit, goal, from, after, property, beside); if (text === null) continue;
+      const shown = hit.byAlias && content[link.end] === ']' ? (/^[^\n]*\|/.test(content.slice(content.lastIndexOf('\n', link.start) + 1, link.from)) ? '\\|' : '|') + hit.path : '';
+      changes.push({ from: start, to: end, insert: text }); if (shown) changes.push({ from: link.end, to: link.end, insert: shown });
+    }
+    if (changes.length) changed.push({ note: item, changes, content: changes.reduceRight((all, { from, to, insert }) => all.slice(0, from) + insert + all.slice(to), content) });
+  }
+  return changed;
+}
+/** The same for one note that has already been renamed or moved. `old` is `{ title, folder }` from before. */
+export function followNote(notes, note, old) {
+  const before = { ...note, ...old };
+  return retarget(notes.map(item => item === note ? before : item), new Map([[before, { title: note.title, folder: note.folder }]])).map(change => change.note === before ? { ...change, note } : change);
 }

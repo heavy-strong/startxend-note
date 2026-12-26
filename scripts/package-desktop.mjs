@@ -10,7 +10,7 @@ const electronVersion = JSON.parse(await readFile('node_modules/electron/package
 const staging = await mkdtemp(path.join(os.tmpdir(), 'folio-package-'));
 await cp('dist', path.join(staging, 'dist'), { recursive: true });
 // The main process runs these files unbundled; everything the page needs is in dist.
-for (const item of ['desktop', 'shared', 'core.js', 'notes.js']) await cp(item, path.join(staging, item), { recursive: true, filter: file => !file.endsWith('.md') });
+for (const item of ['desktop', 'shared', 'core.js', 'links.js', 'notes.js']) await cp(item, path.join(staging, item), { recursive: true, filter: file => !file.endsWith('.md') });
 await writeFile(path.join(staging, 'package.json'), JSON.stringify({ name: 'folio-desktop', version: '1.0.0', type: 'module', main: 'desktop/main.cjs', productName: 'Folio Desktop' }));
 // The `folio` command lies outside the archive: Folio Desktop.app/Contents/Resources/cli/folio
 const extra = await mkdtemp(path.join(os.tmpdir(), 'folio-command-')), command = path.join(extra, 'cli');

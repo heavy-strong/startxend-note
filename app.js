@@ -2,8 +2,8 @@ import { localDay, validateVault } from './core.js';
 import { editedSentences, follow, kindOf, LABELS, onlyKind, originOf, percentages, sentences, shares } from './authorship/core.js';
 import { answerPaste, confirmMine, correctOrigin, updateOrigin } from './authorship/extension.js';
 import { escapeHTML as esc, markdown } from './markdown.js';
-import { backlinks, leadsTo } from './links.js';
-import { buildIndex, dailyTemplate, folderTree, frontmatter, hasTag, inFolder, info, linkable, norm, renameLinks, search as searchNotes, snippet, templateChanges, templates } from './notes.js';
+import { backlinks, followNote, leadsTo } from './links.js';
+import { buildIndex, dailyTemplate, folderTree, frontmatter, hasTag, inFolder, info, linkable, norm, search as searchNotes, snippet, templateChanges, templates } from './notes.js';
 import { createEditor, format } from './editor.js';
 import { createGraph } from './graph-view.js';
 import { createGrowth } from './growth-view.js';
@@ -170,20 +170,21 @@ async function openLink(address, { how, from = current() } = {}) {
   await createNote(hit.title, '', folder);
 }
 function showLine(line) { if (mode() !== 'edit') $('#heading-' + line)?.scrollIntoView({ behavior: 'smooth' }); if (mode() !== 'preview') editor.showLine(line); }
+/** After a note got another name or folder: links to it, and the links in it, lead where they led before. */
+function followLinks(note, old) {
+  const changed = followNote(active(), note, old); if (!changed.length) return;
+  if (old.title !== undefined && !linkable(note.title)) return toast('제목에 [ ] | # ^ 문자가 있어 다른 노트의 링크를 바꾸지 않았습니다.');
+  for (const item of changed) { if (item.note.id === currentId) editor.rewrite(item.content, 'rename', item.changes); else store.edit(item.note, item.content, follow(store.marksOf(item.note), item.note.content, item.content, { inherit: true, changes: item.changes })); }
+  toast(`노트 ${changed.length}개의 링크를 ${old.title === undefined ? '새 위치' : '새 제목'}에 맞게 바꿨습니다.`);
+}
 /** Runs when a title is finished, not on every key: the file is renamed once and links follow. */
 async function commitTitle() {
   const note = current(), title = $('#note-title').value.trim().normalize('NFC');
   if (!note || title === note.title) return;
   if (!title) { $('#note-title').value = note.title; return; }
-  const old = note.title;
+  const old = { title: note.title };
   if (await attempt(async () => { await store.move(note, { title }); return true; }) !== true) { if (note.id === currentId) $('#note-title').value = note.title; return; }
-  const changed = renameLinks(active(), note, old);
-  if (changed.length && !linkable(title)) toast('제목에 [ ] | # ^ 문자가 있어 다른 노트의 링크를 바꾸지 않았습니다.');
-  else if (changed.length && active().some(other => other !== note && norm(other.title) === norm(title))) toast('같은 제목의 노트가 있어 다른 노트의 링크를 바꾸지 않았습니다.');
-  else if (changed.length) {
-    for (const item of changed) { if (item.note.id === currentId) editor.rewrite(item.content, 'rename'); else store.edit(item.note, item.content, follow(store.marksOf(item.note), item.note.content, item.content, { inherit: true })); }
-    toast(`노트 ${changed.length}개의 링크를 새 제목으로 바꿨습니다.`);
-  }
+  followLinks(note, old);
   index = buildIndex(active()); updatePreview(); refreshSide();
 }
 async function createNote(name = UNTITLED, content = '', folder = section === 'folder' ? filter : '', marks) {
@@ -398,7 +399,7 @@ listen('#origin-show', 'change', event => setShow(event.target.value));
 // Pressing these must not move the caret out of the text or drop the selection.
 for (const id of ['#paste-ask', '#confirm-mine', '#correct-origin', '#rewrite', '#add-recall']) listen(id, 'mousedown', event => { if (event.target.tagName !== 'INPUT') event.preventDefault(); });
 listen('#note-title', 'keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); editor.view.focus(); } });
-listen('#note-folder', 'change', async event => { const note = current(); await attempt(() => store.move(note, { folder: event.target.value })); showPlace(); });
+listen('#note-folder', 'change', async event => { const note = current(); const old = { folder: note.folder }; if (await attempt(async () => { await store.move(note, { folder: event.target.value }); return true; }) === true) { followLinks(note, old); index = buildIndex(active()); updatePreview(); refreshSide(); } showPlace(); });
 listen('#preview', 'change', event => {
   const line = event.target.dataset.task; if (line === undefined) return;
   if (editor.readOnly) { event.target.checked = !event.target.checked; return; }
