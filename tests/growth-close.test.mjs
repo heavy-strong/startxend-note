@@ -90,3 +90,18 @@ test('파일에 저장된 기록도 Folio에서 고친 적 없는 노트가 닫�
   put(root, '가.md', MEETING); put(root, '나.md', '새로 쓴 머리말. ' + QUOTE); put(root, '다.md', '새 글로 바꾼 앞부분이다.\n' + long.split('\n').slice(500).join('\n'));
   const next = await openStore(t, root); assert.deepEqual(ones.map(([name]) => next.store.growthOf(next.note(name))), [[], [ones[1][1]], [ones[2][1]]]); assert.ok(fs.readdirSync(path.join(root, '.folio/growth')).some(name => /^가~before-/.test(name.normalize('NFC'))));
 });
+const ITEMS = ['우유 두 팩', '달걀', '식빵', '사과 세 개', '커피', '두부', '간장', '대파', '고추장', '멸치', '참기름', '라면'], tasks = (mark, list = ITEMS) => list.map(item => mark + item).join('\n');
+for (const [name, from, to] of [['모두 체크해도', tasks('- [ ] '), tasks('- [x] ')], ['체크를 풀고 기호를 바꿔도', tasks('- [X] '), tasks('* [ ] ')], ['제목과 목록으로 바꿔도', tasks(''), tasks('## ')]]) for (const saved of [true, false]) test(`짧은 할 일 목록을 ${name} 생각 기록이 노트에 남는다: ${saved ? '파일' : '임시 보관'}`, async t => {
+  const app = await stuck(t, { text: from }); if (saved) { app.refuse.on = false; await app.store.leave(); } await close(app); put(app.root, '가.md', to);
+  const next = await openStore(t, app.root, { journal: app.journal }); await next.store.leave(); assert.deepEqual(next.store.growthOf(next.note('가')), [app.one]); assert.doesNotMatch(next.notices.join(), /연결하지 않았습니다|찾지 못했습니다/);
+});
+for (const live of [false, true]) test(`글이 맞지 않아 기록을 따로 두면 위치를 한 번만 알린다: Folio가 ${live ? '켜진' : '꺼진'} 동안`, async t => {
+  const root = tempFolder(t), file = path.join(root, '가.md'); put(root, '가.md', WATER); let app = await openStore(t, root); const one = entry('recall', {}); await app.store.addGrowth(app.note('가'), [one]); await app.store.leave(); if (!live) await close(app);
+  fs.rmSync(file); if (live) assert.ok(await until(() => !app.note('가'))); put(root, '가.md', MEETING); if (live) assert.ok(await until(() => app.notices.length)); else app = await openStore(t, root);
+  assert.equal(app.notices.length, 1); assert.match(app.notices[0], /“가”\(/); assert.deepEqual(onDisk(root, app.notices[0].match(/\.folio\/growth\/(.*?\.json)/)[1]), [one.id]); assert.deepEqual(app.store.growthOf(app.note('가')), []); await app.store.leave(); await close(app);
+  const next = await openStore(t, root); await next.store.leave(); assert.deepEqual(next.notices, []); await close(next); put(root, '가.md', WATER); const back = await openStore(t, root); assert.deepEqual(back.store.growthOf(back.note('가')), [one]);
+});
+test('이름이 바뀐 노트에서 기록을 찾았으면, 따로 두었다고 알리지 않는다', async t => {
+  const root = tempFolder(t); put(root, '가.md', WATER); const app = await openStore(t, root), one = entry('recall', {}); await app.store.addGrowth(app.note('가'), [one]); await app.store.leave(); await close(app); mv(root, '가.md', '나.md'); put(root, '가.md', MEETING);
+  const next = await openStore(t, root); assert.deepEqual(next.store.growthOf(next.note('나')), [one]); assert.deepEqual(next.notices, []);
+});

@@ -296,6 +296,17 @@ export class FolderVault {
     for (let i = 0; i < 4 && found?.stat.size === 0 && expected !== EMPTY; i++) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40); found = this.readBytes(full); }
     return found;
   }
+  /**
+   * The same, read to its end. Shorter than its size: once, because it is just being written; again and again, because it
+   * cannot be read, as iCloud has done. A part of a text is no version of it, and what was not read must not be replaced.
+   */
+  readWhole(full, expected) {
+    for (let i = 1; ; i++) {
+      const found = this.readSettled(full, expected); if (!(found?.bytes?.length < found?.stat.size)) return found;
+      if (i === 5) throw Object.assign(new Error('파일의 내용을 끝까지 읽지 못해서 저장하지 않았습니다.'), { code: 'EBUSY' });
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
   describe(rel, bytes, stat) {
     const decoded = bytes && decodeFile(bytes);
     return {
@@ -378,7 +389,7 @@ export class FolderVault {
   save(rel, text, baseHash, record = null) {
     const full = this.file(rel);
     if (this.hasDraft(rel)) return { busy: true };
-    const current = this.readSettled(full, baseHash);
+    const current = this.readWhole(full, baseHash);
     if (!current) return { missing: true };
     const before = this.describe(rel, current.bytes, current.stat);
     if (before.hash !== baseHash) return { conflict: true, file: this.outside(rel, before, current) };
@@ -392,12 +403,9 @@ export class FolderVault {
     try {
       const tagged = copyToReplace(full, temp); // Permissions come along in any case.
       this.fill(temp, bytes, current.stat.birthtimeMs / 1000); // A `Date` would round it, and by it a note is known again.
-      let check = this.readSettled(full, before.hash); // Shorter than its size: once, because it is just being written; again and again, because it cannot be read.
-      for (let i = 1; i < 5 && check?.bytes?.length < check?.stat.size; i++) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10); check = this.readSettled(full, before.hash); }
+      const check = this.readWhole(full, before.hash);
       if (!check) return { missing: true };
       if (!check.bytes?.equals(current.bytes)) return { conflict: true, file: this.outside(rel, this.describe(rel, check.bytes, check.stat), check) };
-      // iCloud has returned nothing for a file with a size. What was not read must not be replaced.
-      if (check.bytes.length < check.stat.size) throw Object.assign(new Error('파일의 내용을 끝까지 읽지 못해서 저장하지 않았습니다.'), { code: 'EBUSY' });
       try { fs.linkSync(full, old); } catch (error) { if (!noLinks(error)) throw error; }
       fs.renameSync(temp, full); if (!tagged) this.onError(new Error(`${rel}: Finder 태그를 새 파일로 옮기지 못했습니다.`));
     } finally { fs.rmSync(temp, { force: true }); }

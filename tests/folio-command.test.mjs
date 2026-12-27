@@ -406,3 +406,8 @@ test('다른 앱에서 방금 쓴 줄을 지우는 것은 되돌리기가 아니
   const old = '# 회의\n\n' + '같은 문단입니다. '.repeat(20) + '\n\n끝 줄\n', root = folder(t, { '회의.md': '짧은 글\n' }), { store, note, notices } = await openStore(t, root); store.edit(note('회의'), old.replace('\n\n끝', '\n\n방금 쓴 줄\n\n끝')); await store.flush(); await sleep(20);
   fs.writeFileSync(path.join(root, '회의.md'), old); assert.ok(await until(() => note('회의').content === old)); await store.flush(); assert.deepEqual(files(root), ['회의.md']); assert.deepEqual(notices, []);
 });
+for (const [name, change, copies] of [['줄 끝 공백만', text => text.replace(/ +$/gm, ''), 0], ['빈 줄만', text => text.replace('\n\n끝', '\n끝'), 0], ['공백과 글이 함께', text => text.replace(/ +$/gm, '').replace('방금 ', ''), 1]]) test(`수정 시각을 옛것으로 돌리는 도구 때문에 ${name} 빠지면 충돌 노트는 ${copies}개다`, async t => {
+  const mine = '# 회의\n\n' + '같은 문단입니다. '.repeat(20) + '\n\n방금 쓴 줄  \n\n끝 줄\n', root = folder(t, { '회의.md': '짧은 글\n' }), { store, vault, note, notices } = await openStore(t, root), file = path.join(root, '회의.md'); vault.ready = false;
+  store.edit(note('회의'), mine); await store.flush(); fs.writeFileSync(file, change(mine)); fs.utimesSync(file, 1.7e9, 1.7e9); const found = vault.readBytes(file); await store.external({ changed: [vault.outside('회의.md', vault.describe('회의.md', found.bytes, found.stat), found)] }); await store.flush();
+  assert.equal(note('회의').content, change(mine)); assert.equal(files(root).length, 1 + copies); assert.equal(notices.length, copies);
+});

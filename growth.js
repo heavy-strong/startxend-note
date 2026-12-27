@@ -222,7 +222,8 @@ export const belongs = (value, text, origins) => (/\S/.test(text) && value.seen?
 export function isOther(old, now) {
   const [a, b] = [old, now].map(bare); return a.length >= 2 * RUN && Boolean(b) && !shares(a, b);
 }
-const RUN = 12, bare = text => text.slice(frontmatter(text).length).replace(/\s/g, '');
+/** The words alone: ticking a list or making a line a heading makes no other note. */
+const RUN = 12, bare = text => text.slice(frontmatter(text).length).replace(/[-*+#\s]/g, '').replace(/\[[xX]?\]/g, '');
 /** Do both have the same `RUN` letters in a row, or is all of a shorter one in the other? A few letters say nothing. */
 function shares(a, b) {
   const size = Math.min(RUN, a.length), known = new Set(); if (size < 5) return false;
