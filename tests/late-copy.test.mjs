@@ -3,6 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { FolderVault } from '../desktop/folder-vault.mjs';
 import { allText, openStore, sleep, tempFolder, until } from './helpers.mjs';
 
@@ -36,4 +38,37 @@ test('디스크가 가득 차서 버전을 남기지 못하면 빈 파일도 남
   const root = tempFolder(t); fs.writeFileSync(path.join(root, '가.md'), '원래 글\n'); const errors = [], vault = new FolderVault(root, { onError: error => errors.push(error.code) }), { hash } = vault.read('가.md'), end = fullDisk(t);
   vault.keepHistory('가.md', Buffer.from('원래 글\n')); assert.throws(() => vault.keepVersion('가.md', hash, '추가 전'), { code: 'ENOSPC' }); assert.deepEqual(history(root), []); assert.deepEqual(errors, ['ENOSPC']);
   end(); vault.keepHistory('가.md', Buffer.from('원래 글\n')); assert.deepEqual(history(root), [{ name: '가.md', text: '원래 글\n' }]); return vault.close();
+});
+
+// ── What is no text ────────────────────────────────────────────────────────
+const KOREAN = Buffer.from([0xc7, 0xd1, 0xb1, 0xdb]), OURS = '내 글 하나\n\n내 글 둘\n', NO_TEXT = [['UTF-8이 아닌 글', KOREAN], ['BOM뿐인 빈 글', Buffer.from('\ufeff')], ['20MB가 넘는 글', Buffer.alloc(20 * 1024 * 1024 + 1, 97)]];
+const lateFiles = root => fs.readdirSync(path.join(root, '.folio/history'), { recursive: true }).map(String).filter(name => path.basename(name).normalize('NFC').startsWith('늦은 쓰기')).map(name => fs.readFileSync(path.join(root, '.folio/history', name)));
+const bytesInto = (fd, bytes) => { fs.ftruncateSync(fd); fs.writeSync(fd, bytes, 0, bytes.length, 0); };
+/** Each reading of the replaced file goes wrong; every other file is read as usual. */
+function badReads(t, answer) { const { readFileSync } = fs; fs.readFileSync = (file, ...rest) => String(file).endsWith('.old') ? answer() : readFileSync(file, ...rest); t.after(() => { fs.readFileSync = readFileSync; }); }
+
+for (const [name, bytes] of NO_TEXT) test(`folio 명령이 지켜보는 동안 이전 파일에 ${name}이 와도 노트의 글은 그대로다`, async t => {
+  const root = tempFolder(t), file = path.join(root, '가.md'); fs.mkdirSync(path.join(root, '.folio')); fs.writeFileSync(path.join(root, '.folio/opened'), ''); fs.writeFileSync(file, OURS); const fd = fs.openSync(file, 'r+'); t.after(() => fs.closeSync(fd));
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../cli/folio.js', import.meta.url)), 'append', '가', '--agent', 'claude', '--json'], { cwd: root, env: { ...process.env, FOLIO_SETTLE_MS: '700' } }); let out = ''; child.stdout.on('data', data => { out += data; }); child.stdin.end('에이전트 글');
+  const ended = new Promise(done => child.on('close', done)); assert.ok(await until(() => fs.readFileSync(file, 'utf8').includes('에이전트 글'))); bytesInto(fd, bytes); const code = await ended, text = fs.readFileSync(file, 'utf8');
+  for (const part of ['내 글 하나\n', '내 글 둘\n', '> 에이전트 글\n']) assert.equal(text.split(part).length, 2, part); assert.equal(code, 0, out); assert.match(JSON.parse(out).warnings.join('\n'), /읽을 수 없는 내용을 썼습니다.*\.folio\/history\//);
+  assert.deepEqual(lateFiles(root).map(late => late.equals(bytes)), [true]); assert.deepEqual(fs.readdirSync(root).filter(item => item.endsWith('.md')).map(item => item.normalize('NFC')), ['가.md']);
+});
+for (const [name, bytes] of NO_TEXT) test(`Folio가 저장한 직후 이전 파일에 ${name}이 와도 노트의 글은 그대로이고, 어디에 있는지 알린다`, async t => {
+  const root = tempFolder(t), file = path.join(root, '가.md'); fs.writeFileSync(file, OURS); const { store, note, notices } = await openStore(t, root), fd = fs.openSync(file, 'r+'); t.after(() => fs.closeSync(fd)); store.edit(note('가'), OURS + '더한 줄\n'); await store.flush();
+  bytesInto(fd, bytes); assert.ok(await until(() => notices.length)); await store.flush(); assert.match(notices.join('\n'), /읽을 수 없는 내용을 썼습니다.*\.folio\/history\//); assert.equal(fs.readFileSync(file, 'utf8'), OURS + '더한 줄\n'); assert.equal(store.notes.length, 1); assert.deepEqual(lateFiles(root).map(late => late.equals(bytes)), [true]);
+});
+for (const [name, answer] of [['읽기 오류', () => { throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }); }], ['크기는 있는데 0바이트', () => Buffer.alloc(0)], ['앞부분만 읽힘', () => Buffer.from('내 글 하나\n')]]) test(`이전 파일을 다 읽지 못하면 합치지 않고 파일째 보관한다: ${name}`, async t => {
+  const root = tempFolder(t), file = path.join(root, '가.md'), text = OURS + '늦은 글\n'; fs.writeFileSync(file, OURS); const { store, note, notices } = await openStore(t, root), other = writer(t, file); store.edit(note('가'), '첫 줄\n' + OURS); await store.flush();
+  other.write(text); other.close(); badReads(t, answer); assert.ok(await until(() => notices.length)); await store.flush(); assert.match(notices.join('\n'), /읽을 수 없는 내용/); assert.equal(note('가').content, '첫 줄\n' + OURS); assert.deepEqual(lateCopies(root), [text]);
+});
+test('노트가 그사이 없어졌으면 읽을 수 없는 늦은 글로 빈 노트를 만들지 않는다', async t => {
+  const root = tempFolder(t); fs.writeFileSync(path.join(root, '가.md'), OURS); const { store, vault } = await openStore(t, root);
+  await store.external({ late: [{ ...vault.describe('나.md', KOREAN, fs.statSync(root)), base: '', told: '알림' }] }); assert.deepEqual(store.notes.map(note => note.title), ['가']); assert.ok(!fs.existsSync(path.join(root, '나.md')));
+});
+test('folio 명령이 오류로 끝나도 읽을 수 없는 늦은 글이 어디에 있는지 알린다', async t => {
+  const root = tempFolder(t), file = path.join(root, '가.md'); fs.mkdirSync(path.join(root, '.folio')); fs.writeFileSync(path.join(root, '.folio/opened'), ''); fs.writeFileSync(file, OURS); const fd = fs.openSync(file, 'r+'); t.after(() => fs.closeSync(fd));
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../cli/folio.js', import.meta.url)), 'append', '가', '--agent', 'claude', '--json'], { cwd: root, env: { ...process.env, FOLIO_SETTLE_MS: '700' } }); let out = ''; child.stdout.on('data', data => { out += data; }); child.stdin.end('에이전트 글');
+  const ended = new Promise(done => child.on('close', done)); assert.ok(await until(() => fs.readFileSync(file, 'utf8').includes('에이전트 글'))); bytesInto(fd, KOREAN); fs.unlinkSync(file); const code = await ended;
+  assert.equal(code, 8, out); assert.match(JSON.parse(out).warnings.join('\n'), /읽을 수 없는 내용을 썼습니다/); assert.deepEqual(lateFiles(root).map(late => late.equals(KOREAN)), [true]);
 });

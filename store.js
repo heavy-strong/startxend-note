@@ -456,7 +456,7 @@ export class NoteStore {
    */
   async absorb(note, file, { late = false } = {}) {
     const record = this.record(note), theirs = file.text;
-    if (late && file.readonly) { this.on.notice(`“${note.title}” 노트에 다른 앱이 읽을 수 없는 내용을 썼습니다. 지금 내용은 그대로입니다.`); return; }
+    if (late && file.readonly) return; // `told` says where it is.
     if (!late) {
       // Reported before our last save, which has already taken it in.
       if (file.seq < record.seq) return;
@@ -550,7 +550,7 @@ export class NoteStore {
   async take(file, { late = false, added = false, note = added ? this.exactly(file.path) : this.byPath(file.path) } = {}) {
     try {
       if (note) await this.absorb(note, file, { late });
-      else this.add(late ? await this.bridge.create(file.folder, file.title, file.text) : file);
+      else if (!late) this.add(file); else if (!file.readonly) this.add(await this.bridge.create(file.folder, file.title, file.text));
     } catch (error) {
       if (!this.missed.length) this.on.status('error', error);
       this.missed.push({ file, late, note });

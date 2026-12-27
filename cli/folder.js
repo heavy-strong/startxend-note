@@ -217,6 +217,7 @@ export class Folder {
   inode(rel) { return fs.statSync(this.files.file(rel), { throwIfNoEntry: false })?.ino; }
   /** Written into the replaced file, so its writer had not seen our text. `base` is what that file had: the note may have newer text by now. */
   async takeLate(rel, base, file) {
+    if (file.readonly) return { same: true }; // Not text: it is in the history, and `told` is among the warnings.
     let copy = ''; const result = await this.commit(rel, note => {
       const { text, conflict } = merge3(base, note.text, file.text); if (conflict) { if (!alreadyIn(base, note.text, file.text)) copy = file.text; return null; }
       return text === note.text ? null : { text, marks: overlay(follow(note.marks, note.text, text), declared(text, { property: false })) };

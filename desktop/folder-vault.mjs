@@ -424,19 +424,25 @@ export class FolderVault {
     const finish = (last = true) => {
       clearTimeout(this.late.get(old)?.timer);
       try {
-        const found = last ? this.readSettled(old, hash) : this.readBytes(old), isLate = found?.bytes?.length && hashOf(found.bytes) !== hash;
-        const quiet = !found || (FolderVault.stamp(fs.statSync(old)) === FolderVault.stamp(found.stat) && (last || (found.stat.size && !(isLate && Math.abs(Date.now() - found.stat.mtimeMs) < LATE_QUIET_MS))));
+        let found, failed = '';
+        try { found = last ? this.readSettled(old, hash) : this.readBytes(old); } catch (error) { found = { bytes: null, stat: fs.statSync(old) }; failed = error.message; }
+        if (found?.bytes && found.bytes.length < found.stat.size) { found.bytes = null; failed = '파일의 크기보다 적게 읽혔습니다.'; }
+        const isLate = found && (found.bytes ? found.bytes.length && hashOf(found.bytes) !== hash : true); // What cannot be read is not known to be the old text.
+        const quiet = !found || (!failed && FolderVault.stamp(fs.statSync(old)) === FolderVault.stamp(found.stat) && (last || (found.stat.size && !(isLate && Math.abs(Date.now() - found.stat.mtimeMs) < LATE_QUIET_MS))));
         if (!quiet && !last && tries-- > 0) { this.late.set(old, { finish, timer: setTimeout(finish, LATE_QUIET_MS, false) }); return; } // Its writer is not done.
         this.late.delete(old);
         if (isLate) {
           // This text is in no note yet, so it stays in the history even if merging it fails. The file itself goes there:
           // that needs no space, and it also has what its writer adds from now on.
+          // What is no text is never reported as one: merged, it would take the text out of the note.
+          const file = this.describe(rel, found.bytes, found.stat); if (failed) file.readonly = failed; else if (!file.readonly && !file.text) file.readonly = '내용이 없습니다.';
           const name = `늦은 쓰기 ${path.basename(old, '.old')}.md`; let told = '';
           try {
-            const kept = path.join(this.ownFolder('history', localDay()), name); fs.renameSync(old, kept); this.versions?.push({ file: kept, size: found.bytes.length });
-            if (!quiet) told = `다른 앱이 “${titleOf(rel)}” 노트의 이전 파일에 계속 쓰고 있어서 마지막에 쓴 글은 노트에 없을 수 있습니다. 전체 내용은 ${path.relative(this.root, kept)} 파일에 있습니다.`;
-          } catch (error) { this.onError(error); told = `다른 앱이 “${titleOf(rel)}” 노트에 늦게 쓴 글을 .folio/history에 보관하지 못했습니다. 그 글이 노트나 충돌 노트에 있는지 확인해 주세요. ${error.message}`; }
-          this.onChange({ late: [{ ...this.describe(rel, found.bytes, found.stat), base: hash, ...(told && { told }) }] }); // `base`: what its writer had started from.
+            const kept = path.join(this.ownFolder('history', localDay()), name); fs.renameSync(old, kept); this.versions?.push({ file: kept, size: found.stat.size });
+            if (file.readonly) told = `다른 앱이 “${titleOf(rel)}” 노트의 이전 파일에 읽을 수 없는 내용을 썼습니다. 노트에 합치지 않고 ${path.relative(this.root, kept)} 파일에 보관했습니다. ${file.readonly}`;
+            else if (!quiet) told = `다른 앱이 “${titleOf(rel)}” 노트의 이전 파일에 계속 쓰고 있어서 마지막에 쓴 글은 노트에 없을 수 있습니다. 전체 내용은 ${path.relative(this.root, kept)} 파일에 있습니다.`;
+          } catch (error) { this.onError(error); told = `다른 앱이 “${titleOf(rel)}” 노트에 늦게 쓴 글을 .folio/history에 보관하지 못했습니다. ${file.readonly ? `읽을 수 없는 내용이라 노트에 합치지 않았습니다. ${path.relative(this.root, old)} 파일은 다음에 폴더를 열 때 지워질 수 있습니다.` : '그 글이 노트나 충돌 노트에 있는지 확인해 주세요.'} ${error.message}`; }
+          this.onChange({ late: [{ ...file, base: hash, ...(told && { told }) }] }); // `base`: what its writer had started from.
         } else fs.rmSync(old, { force: true });
       } catch (error) { this.late.delete(old); this.onError(error); }
     };

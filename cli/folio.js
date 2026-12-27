@@ -160,8 +160,8 @@ try {
   const warnings = [...new Set(folder?.warnings ?? [])];
   process.stdout.write(wantsJson ? JSON.stringify({ ok: true, ...result.data, ...(warnings.length && { warnings }) }) + '\n' : result.plain); if (!wantsJson) for (const line of warnings) process.stderr.write(`folio: ${line}\n`);
 } catch (error) {
-  const code = error instanceof Refused ? error.code : 'failed'; process.exitCode = CODES[code];
-  if (wantsJson) process.stdout.write(JSON.stringify({ ok: false, code, message: error.message, ...error.more }) + '\n'); else process.stderr.write(`folio: ${error.message}\n${Object.entries(error.more ?? {}).map(([name, list]) => `  ${name}: ${list.join(', ')}\n`).join('')}`);
-  await folder?.close().catch(() => {});
+  await folder?.close().catch(() => {}); // First: it may still find text that came late.
+  const code = error instanceof Refused ? error.code : 'failed', warnings = [...new Set(folder?.warnings ?? [])]; process.exitCode = CODES[code];
+  if (wantsJson) process.stdout.write(JSON.stringify({ ok: false, code, message: error.message, ...error.more, ...(warnings.length && { warnings }) }) + '\n'); else process.stderr.write(`folio: ${error.message}\n${Object.entries(error.more ?? {}).map(([name, list]) => `  ${name}: ${list.join(', ')}\n`).join('')}${warnings.map(line => `folio: ${line}\n`).join('')}`);
 }
 process.stdin.unref?.();
