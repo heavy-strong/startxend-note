@@ -858,13 +858,13 @@ export class FolderVault {
       await this.attachRecords(arrived, [...this.known.keys()]).catch(error => this.onError(error)); this.recordWork(() => this.markFirst(arrived));
       for (const file of arrived) this.recordWork(() => { const growth = this.loadGrowth(this.growthFile(file.path)); if (growth) file.growth = growth; });
     }
-    if (recordNames.size) this.recordWork(() => { change.records.push(...this.strayRecords(recordNames)); });
     const touched = new Set([...change.changed, ...change.added].filter(file => !file.arrived).map(file => file.path));
     if (recordNames.size || touched.size || everything) for (const rel of this.known.keys()) {
       if (this.known.get(rel).away) continue; // Comes with its text.
       if (!touched.has(rel) && !(everything && this.records.has(rel)) && !(recordNames.size && recordNames.has(pathKey(this.recordName(rel).split(path.sep).join('/'))))) continue;
       this.recordWork(() => { let record; try { record = this.newRecord(rel); } catch (error) { if (!isPassing(error)) throw error; void this.want(this.recordFile(rel)); } if (record) change.records.push({ path: rel, record }); });
     }
+    if (recordNames.size) this.recordWork(() => { change.records.push(...this.strayRecords(recordNames)); }); // After the own ones, which count more.
     for (const file of change.changed) if (!file.arrived) this.recordWork(() => { const record = this.historyRecord(file.path, file.text); if (record) change.records.push({ path: file.path, record }); });
     if (change.added.length) this.recordWork(() => { change.lostGrowth = this.attachGrowth(change.added, [...this.known.keys()]); });
     if (growth) this.recordWork(() => { change.growth = this.newGrowth(); });

@@ -163,12 +163,20 @@ test('다른 Mac이 쓴 기록 “가 2.json”의 출처도 노트에 붙는다
   put(root, '.folio/authorship/가 2.json', recordOf(text, [[5, 'ai', 'x1'], [4, 'unknown']])); assert.ok(await until(() => kinds(store, note('가'))[0][1] === 'a')); assert.deepEqual(kinds(store, note('가')), [[5, 'a'], [4, 'm']]); await store.flush();
   const again = await openStore(t, root); assert.deepEqual(kinds(again.store, again.note('가')), [[5, 'a'], [4, 'm']]);
 });
-for (const known of ['기록 없음', '출처 모름', 'AI']) for (const late of [false, true]) test(`지운 노트 “회의 2”의 기록이 “회의”의 글을 내 글로 만들지 않는다: ${known}${late ? ', 열어 둔 동안' : ''}`, async t => {
-  const root = tempFolder(t), same = '다음 주 월요일까지 예산안을 다시 검토한다.\n', made = '에이전트가 붙인 표입니다.\n', text = '에이전트가 정리한 내용\n\n' + same + '\n' + made, left = same + '\n' + made; put(root, '.folio/opened', ''); put(root, '회의.md', text);
-  if (known !== '기록 없음') put(root, '.folio/authorship/회의.json', recordOf(text, [[text.length, known === 'AI' ? 'ai' : 'unknown', ...(known === 'AI' ? ['x1'] : [])]], known === 'AI' ? AI : {}));
-  const leave = () => put(root, '.folio/authorship/회의 2.json', recordOf(left, [[same.length, 'me'], [1, 'unknown', 'h1'], [made.length, 'ai', 'x1']], { ...AI, h1: { kind: 'unknown', how: 'human' } })); if (!late) leave();
-  const { store, note } = await openStore(t, root); if (late) { await sleep(200); leave(); } assert.ok(await until(() => kinds(store, note('회의')).at(-1)[1] === 'a')); await store.flush(); // What it says about AI is taken.
-  assert.ok(!kinds(store, note('회의')).some(([, mark]) => mark === 'm'), JSON.stringify(kinds(store, note('회의')))); assert.ok(!store.isClaimed(note('회의'))); assert.ok(!get(root, '.folio/authorship/회의.json').includes('"me"')); assert.ok(!get(root, '회의.md').includes('authorship: human'));
+for (const known of ['기록 없음', '출처 모름', '내 글', 'AI', '인용']) for (const late of [false, true]) test(`지운 노트 “회의 2”의 기록은 글이 다른 “회의”의 출처를 바꾸지 않는다: ${known}${late ? ', 열어 둔 동안' : ''}`, async t => {
+  const root = tempFolder(t), same = '다음 주 월요일까지 예산안을 다시 검토한다.\n', other = '둘이 함께 쓰는 문장입니다.\n', text = '회의에서 적은 내용\n\n' + same + '\n' + other, left = same + '\n' + other, kind = { '출처 모름': 'unknown', '내 글': 'me', AI: 'ai', 인용: 'quote' }[known], origins = { ...AI, q1: { kind: 'quote', how: 'person' } }; put(root, '.folio/opened', ''); put(root, '회의.md', text);
+  if (kind) put(root, '.folio/authorship/회의.json', recordOf(text, [[text.length, kind, ...(kind === 'ai' ? ['x1'] : kind === 'quote' ? ['q1'] : [])]], origins));
+  const copy = recordOf(left, [[same.length, known === 'AI' ? 'me' : 'ai', ...(known === 'AI' ? [] : ['x1'])], [1, 'unknown', 'h1'], [other.length, 'me']], { ...AI, h1: { kind: 'unknown', how: 'human' } }), leave = () => put(root, '.folio/authorship/회의 2.json', copy); if (!late) leave();
+  const { store, note } = await openStore(t, root); if (late) { await sleep(200); leave(); } await sleep(300); await store.flush();
+  assert.deepEqual(kinds(store, note('회의')), [[text.length, { me: 'm', ai: 'a', quote: 'q' }[kind] ?? 'u']]); assert.ok(!store.isClaimed(note('회의'))); assert.equal(get(root, '.folio/authorship/회의 2.json'), copy); // Stays where it is.
+});
+test('글이 똑같은 “가 2.json”은 출처를 모르는 글자에만 붙는다', async t => {
+  const root = tempFolder(t), cloud = iCloud(t), text = '내 글\nAI 글\n인용\n모름\n둘째 모름\n', origins = { ...AI, q1: { kind: 'quote', how: 'person' } }; put(root, '.folio/opened', ''); const own = recordOf(text, [[4, 'me'], [5, 'ai', 'x1'], [3, 'quote', 'q1'], [9, 'unknown']], origins), copy = recordOf(text, [[4, 'ai', 'x1'], [5, 'me'], [3, 'ai', 'x1'], [3, 'me'], [6, 'ai', 'x1']], origins);
+  for (const name of ['가', '나', '다']) { put(root, name + '.md', text); put(root, `.folio/authorship/${name}.json`, own); } put(root, '.folio/authorship/가 2.json', copy); put(root, '.folio/authorship/나 2.json', copy); const waiting = path.join(root, '.folio/authorship/나.json'); cloud.evict(waiting, 'empty');
+  const { store, note, vault } = await open(t, root, cloud), right = [[4, 'm'], [5, 'a'], [3, 'q'], [3, 'm'], [6, 'a']]; assert.deepEqual(kinds(store, note('가')), right); assert.deepEqual(kinds(store, note('나')), [[text.length, 'u']]); // Its own record has to come first.
+  cloud.mode(waiting); await vault.fetch('나.md'); assert.ok(await until(() => !store.record(note('나')).waiting)); assert.deepEqual(kinds(store, note('나'))[0], [4, 'm']);
+  put(root, '.folio/authorship/다 2.json', copy); assert.ok(await until(() => kinds(store, note('다')).at(-1)[1] === 'a')); assert.deepEqual(kinds(store, note('다')), right); await store.flush(); assert.equal(get(root, '.folio/authorship/다 2.json'), copy);
+  const again = await openStore(t, root); for (const name of ['가', '나', '다']) assert.deepEqual(kinds(again.store, again.note(name)), right, name);
 });
 test('Obsidian 플러그인과 folio 명령도 지운 노트 “회의 2”의 기록에서 내 글을 받지 않는다', async t => {
   const root = tempFolder(t), cloud = iCloud(t), same = '다음 주 월요일까지 예산안을 다시 검토한다.\n', text = '에이전트가 정리한 내용\n\n' + same; put(root, '.folio/opened', ''); put(root, '회의.md', text); put(root, '.folio/authorship/회의 2.json', recordOf(same, [[same.length, 'me']], {}));
@@ -179,7 +187,7 @@ test('“가 2.json”의 내 글은 노트의 글이 그 기록의 글과 똑�
   const root = tempFolder(t), cloud = iCloud(t), text = '내 글\n'; put(root, '.folio/opened', ''); put(root, '가.md', text); put(root, '나.md', text + '더\n'); for (const name of ['가', '나']) { put(root, `.folio/authorship/${name}.json`, recordOf(get(root, name + '.md'), [[get(root, name + '.md').length, 'unknown']], {})); put(root, `.folio/authorship/${name} 2.json`, recordOf(text, [[text.length, 'me']], {})); }
   put(root, '다.md', text); cloud.evict(put(root, '.folio/authorship/다.json', recordOf(text)), 'empty'); put(root, '.folio/authorship/다 2.json', recordOf('AI 글\n다른 글\n', [[5, 'ai', 'x1'], [5, 'me']]));
   const { store, note } = await open(t, root, cloud); assert.deepEqual(kinds(store, note('가')), [[4, 'm']]); assert.deepEqual(kinds(store, note('나')), [[6, 'u']]); assert.ok(store.record(note('다')).waiting); assert.equal(store.confirm([note('다')]).count, 0);
-  fs.writeFileSync(path.join(root, '나.md'), text); assert.ok(await until(() => kinds(store, note('나'))[0][1] === 'm')); // Now it is that text.
+  fs.writeFileSync(path.join(root, '나.md'), text); assert.ok(await until(() => note('나').content === text)); await store.flush(); const again = await openStore(t, root); assert.deepEqual(kinds(again.store, again.note('나')), [[4, 'm']]); // Now it is that text.
 });
 test('저장한 바로 뒤에 다른 프로그램이 바꿔 놓은 노트와 기록과 생각 기록을 놓치지 않는다', async t => {
   const root = tempFolder(t), text = 'AI 글\n', note1 = put(root, '가.md', '첫 줄\n'), note2 = put(root, '나.md', text), record = put(root, '.folio/authorship/나.json', recordOf(text, [[text.length, 'unknown']], {})), growth = path.join(root, '.folio/growth/나.json'), { store, note, vault } = await openStore(t, root); await sleep(1200);

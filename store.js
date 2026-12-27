@@ -1,6 +1,6 @@
 // Notes in memory and their files. Every disk operation runs one after another, and
 // text that did not come from us is merged, never overwritten.
-import { absorbed, adopt, confirmation, declared, fill, follow, fromRecord, hasClaim, kindOf, lengthOf, overlay, paint, propertyChange, splice, toRecord, UNKNOWN, withoutMine } from './authorship/core.js';
+import { absorbed, adopt, confirmation, declared, fill, follow, fromRecord, hasClaim, kindOf, lengthOf, overlay, paint, propertyChange, splice, toRecord, UNKNOWN } from './authorship/core.js';
 import { alreadyIn, changesBetween, distance, merge3 } from './shared/merge.js';
 import { holds, mergeGrowth, quickHash, readGrowth, seenAt } from './shared/growth.js';
 import { invalidTitle, pathKey } from './shared/names.js';
@@ -313,20 +313,24 @@ export class NoteStore {
     if (note.readonly || note.deleted || !this.isClaimed(note) || this.record(note).stored) return;
     this.record(note).savedMarks = null; this.schedule();
   }
-  /**
-   * Another writer's record for a note. `copy`: it lies beside the note's own (`회의 2.json`). iCloud makes such a copy when two Macs
-   * wrote, but it can also be left from a deleted note “회의 2”. So it makes text 내 글 only if it is about exactly the text that is here.
-   */
-  absorbRecord(note, stored, { copy = false } = {}) {
-    const record = this.record(note), ours = this.marksOf(note), other = copy && stored.text !== note.content;
-    if (!copy) record.waiting = false;
-    const found = absorbed(ours, note.content, other ? withoutMine(stored) : stored); if (!found) return;
-    const { marks } = found, write = copy || found.write;
-    if (copy) { if (other) record.ahead ??= stored; if (marks === ours) return; } else record.ahead = found.ahead;
-    record.stored = {};
+  /** Another writer's record for a note. */
+  absorbRecord(note, stored) {
+    this.record(note).waiting = false;
+    const record = this.record(note), ours = this.marksOf(note), found = absorbed(ours, note.content, stored); if (!found) return;
+    const { marks, ahead, write } = found; record.stored = {}; record.ahead = ahead;
     if (marks !== ours) this.setMarks(note, marks);
     if (write) { record.savedMarks = null; this.schedule(); } else record.savedMarks = marks;
     if (marks !== ours) this.on.marks(note);
+  }
+  /**
+   * A record beside the note's own (`회의 2.json`). iCloud makes one when two Macs wrote, but it can also be left from a deleted note
+   * “회의 2”. So it counts only if it is about exactly the text that is here now, and only where nothing is known. Not before the note's
+   * own record is here, which may know more.
+   */
+  absorbCopy(note, stored) {
+    const record = this.record(note); if (record.waiting || stored.text !== note.content) return;
+    const theirs = fromRecord(stored), ours = this.marksOf(note), marks = theirs ? adopt(ours, note.content, theirs, stored.text, { fill: true }) : ours; if (marks === ours) return;
+    this.setMarks(note, marks); Object.assign(record, { stored: {}, savedMarks: null }); this.schedule(); this.on.marks(note);
   }
   /** Make text of unknown origin in these notes 내 글, or only what was marked human. Returns the number of notes and a way back. */
   confirm(notes, { claimed = false } = {}) {
@@ -644,7 +648,7 @@ export class NoteStore {
     if (list.length && !this.missed.length) { this.on.list(); if (!this.hasUnsaved()) this.on.status('saved'); }
   }
   /** Records that iCloud put beside ours, from another Mac. */
-  takeCopies(file) { const note = file.copies && this.exactly(file.path); if (note && !note.readonly) for (const record of file.copies) this.absorbRecord(note, record, { copy: true }); }
+  takeCopies(file) { const note = file.copies && this.exactly(file.path); if (note && !note.readonly) for (const record of file.copies) this.absorbCopy(note, record); }
   /** The texts of these notes are here now. They become ordinary notes, with everything that has waited for them. */
   async arrived(files) {
     const came = [];
@@ -696,7 +700,7 @@ export class NoteStore {
     // Text that waited for a note that is gone: at once, as at the next start.
     const alone = this.kept.filter(entry => !entry.growth && !entry.hash && removed.includes(entry.path) && !this.isUnread(entry.path));
     if (alone.length) { this.kept = this.kept.filter(entry => !alone.includes(entry)); const count = await this.recover(alone, () => this.saveDirty()); if (count) this.on.notice(`없어진 노트에 저장하지 못했던 글이 있어 ${alone.map(({ path }) => `“${split(path)[1]}”`).join(', ')} 노트로 되살렸습니다.`); }
-    for (const { path, record, copy } of records) { const note = this.byPath(path); if (note && !note.readonly) this.absorbRecord(note, record, { copy }); }
+    for (const { path, record, copy } of records) { const note = this.byPath(path); if (!note || note.readonly) continue; if (copy) this.absorbCopy(note, record); else this.absorbRecord(note, record); }
     for (const { path, growth: value } of growth) { const note = this.byPath(path); if (note && !note.readonly) this.absorbGrowth(note, value); }
     if (folders) this.folders = folders;
     if (added.length || removed.length || renamed.length || folders || trash.length || starred) this.on.list();
