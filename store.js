@@ -67,7 +67,9 @@ export class NoteStore {
     this.finishLinks(list); // First: a draft with the same new addresses is no conflict then.
     const count = await this.recover(); if (list.length) await this.enqueue(() => this.saveDirty()).catch(() => {});
     this.tellLinks([...this.drafted, ...list.filter(({ path }) => !this.drafted.some(item => item.path === path))]); await this.bridge.linked?.([]); // Tried once. What was not possible now is not tried again later, when nobody remembers it.
-    await this.checkGrowth(); await this.findGrowth(); this.refreshGrowth();
+    const back = this.returnGrowth({ named: true }), lost = this.kept.filter(entry => entry.growth && !entry.told); await this.checkGrowth(); await this.findGrowth(); this.refreshGrowth();
+    if (back) this.on.notice(`지난번에 저장하지 못한 생각 기록 ${back}개를 복구했습니다.`);
+    if (lost.length) { for (const entry of lost) entry.told = true; this.settleJournal(); this.on.notice(`지난번에 저장하지 못한 생각 기록의 노트를 찾지 못했습니다: ${lost.map(({ path }) => `“${split(path)[1]}”`).join(', ')}. 기록은 임시로 보관하며, 노트가 돌아오면 다시 연결합니다.`); }
     return count;
   }
   /** Finds the notes that links led to, among the notes as they are now. Of notes made at the same moment none is certain. */
@@ -120,6 +122,7 @@ export class NoteStore {
     let count = 0;
     let hashes = null, places = null; this.drafted = [];
     for (const entry of this.journal?.read(this.root) ?? []) {
+      if (entry.growth) { this.kept.push(entry); continue; } // After the texts, see `load`.
       if (entry.hash) {
         // Only the record was missing. The note may have another name now, and another one its old name.
         hashes ??= new Map(this.notes.filter(note => !note.deleted && !note.readonly).map(note => [note, quickHash(note.content)]));
@@ -200,21 +203,41 @@ export class NoteStore {
     const sent = record.growth; let result; try { result = await this.bridge.saveGrowth(note.path, sent); } catch (error) { result = { recordFailed: error.message }; }
     if (result.missing) return; // Renamed or deleted elsewhere; a report follows.
     if (result.recordFailed) {
-      if (!this.growthTold) this.on.notice('생각 기록을 저장하지 못했습니다. 노트 내용은 그대로이며, 저장될 때까지 다시 시도합니다. ' + result.recordFailed); this.growthTold = true;
+      this.growthError = result.recordFailed; this.writeJournal();
+      const told = this.growthKept ? 'kept' : 'lost'; if (this.growthTold !== told && this.growthTold !== 'lost') { this.growthTold = told; this.on.notice(`생각 기록을 저장하지 못했습니다. 노트 내용은 그대로이며, ${this.growthKept ? '기록은 임시로 보관하고 저장될 때까지 다시 시도합니다.' : '저장될 때까지 다시 시도합니다. 임시 보관도 하지 못했으니 저장될 때까지 창을 닫지 마세요.'} ${this.growthError}`); }
       this.growthTimer ??= setTimeout(() => { this.growthTimer = null; void this.enqueue(() => this.saveAllGrowth()); }, this.recordRetry); this.growthTimer.unref?.(); return;
     }
-    this.growthTold = false; record.growth = mergeGrowth(result.growth, record.growth); // With the same time the print in the file counts; `refreshGrowth` sees if it is an old one.
+    this.growthTold = null; record.growth = mergeGrowth(result.growth, record.growth); // With the same time the print in the file counts; `refreshGrowth` sees if it is an old one.
     record.growthDirty = !holds(result.growth, record.growth); // Something may have changed meanwhile.
+    if (this.growthJournaled) this.settleJournal();
+  }
+  /** Notes with entries that are not in their file yet. */
+  growthWaiting() { return this.notes.filter(note => !note.deleted && this.record(note).growthDirty && this.record(note).growth); }
+  /** The note goes away, but not what could not be saved for it: that stays in the journal until the note is back. */
+  keepGrowth(note) { const record = this.record(note); if (record.growthDirty && this.growthOf(note).length) { this.kept.push({ path: note.path, growth: record.growth }); record.growthDirty = false; this.settleJournal(); } }
+  /** Entries from the journal go back to their note, under whatever name it is now. `named`: the old name is enough. Returns how many were missing. */
+  returnGrowth({ named = false } = {}) {
+    const notes = this.notes.filter(note => !note.deleted && !note.readonly), left = []; let count = 0;
+    for (const entry of this.kept) {
+      const growth = entry.growth && readGrowth(entry.growth); if (!growth) { left.push(entry); continue; }
+      const same = notes.find(note => note.path === entry.path), found = notes.filter(note => this.belongs(note, growth)), note = found.includes(same) ? same : found.length === 1 ? found[0] : named && same && !this.becameOther(same, growth) ? same : null;
+      // A file that waits for its note and has all of them is enough.
+      if (!note) { if (!this.lostGrowth.some(lost => holds(lost.growth, { ...growth, seen: lost.growth.seen }))) left.push(entry); continue; }
+      const record = this.record(note), before = this.growthOf(note).length; record.growth = mergeGrowth(record.growth, growth); record.growthDirty = true; count += this.growthOf(note).length - before;
+    }
+    if (left.length !== this.kept.length) { this.kept = left; this.writeJournal(); } return count;
   }
   async saveAllGrowth() { for (const note of [...this.notes]) await this.saveGrowth(note); }
   /** The text by which a file finds its note again has to be the present one. */
   refreshGrowth() { for (const note of this.notes) { const record = this.record(note); if (record.growth && !note.deleted && !note.readonly && record.growth.seen?.print !== quickHash(note.content)) { record.growth = mergeGrowth(record.growth, this.growthValue(note)); record.growthDirty = true; } } if (this.notes.some(note => this.record(note).growthDirty)) void this.enqueue(() => this.saveAllGrowth()); }
   belongs(note, growth) { return belongs(growth, note.content, this.marksOf(note).origins); }
-  /** Files that became another note while no app was open. The record of who wrote it still holds the old text. */
+  /** The record of who wrote it still holds the text that the entries are about, and the note is about something else now. */
+  becameOther(note, growth) { const { stored } = this.record(note); return Boolean(stored?.text) && growth.seen?.print !== quickHash(note.content) && growth.seen?.print === quickHash(stored.text) && isOther(stored.text, note.content); }
+  /** Files that became another note while no app was open. */
   async checkGrowth() {
     if (!this.bridge.asideGrowth) return; // In the browser nobody else writes the notes.
     for (const note of this.notes) {
-      const record = this.record(note), { growth, stored } = record; if (note.deleted || note.readonly || !growth || !stored?.text || growth.seen?.print === quickHash(note.content) || growth.seen?.print !== quickHash(stored.text) || !isOther(stored.text, note.content)) continue;
+      const record = this.record(note), { growth } = record; if (note.deleted || note.readonly || !growth || !this.becameOther(note, growth)) continue;
       const name = await this.bridge.asideGrowth(note.path).catch(() => null); if (name) { this.lostGrowth.push({ name, growth }); record.growth = null; }
     }
   }
@@ -339,6 +362,15 @@ export class NoteStore {
       await new Promise(resolve => setTimeout(resolve, 100));
     }
   }
+  /**
+   * Before the page goes away: like `flush`, but it also rejects if entries of 내 생각 키우기 are not in their files. They are in
+   * the journal then, as unsaved text is. `kept`: that is good enough.
+   */
+  async leave({ kept = false } = {}) {
+    await this.flush(); const waiting = this.growthWaiting(); if (!waiting.length) return;
+    this.writeJournal(); if (kept && this.growthKept) return;
+    throw new Error(`“${waiting[0].title}”${waiting.length > 1 ? ` 외 ${waiting.length - 1}개` : ''}의 생각 기록: ${this.growthError ?? '아직 저장하지 못했습니다.'}${this.growthKept ? '' : ' 임시 보관도 하지 못했습니다. 저장될 때까지 창을 닫지 마세요.'}`);
+  }
   /** Returns how many notes have to wait because another program has unsaved text for them. `moving` was just renamed: its own links come first, and another rename goes before the rest. */
   async saveDirty({ moving = null } = {}) {
     const failed = new Map(), waiting = new Set(); // One note that cannot be written must not hold back the others.
@@ -361,8 +393,10 @@ export class NoteStore {
   writeJournal() {
     const record = note => recordOf(this.marksOf(note), note.content), texts = [...this.kept, ...this.notes.filter(note => this.isDirty(note)).map(note => ({ path: note.path, base: this.record(note).base, text: note.content, links: stored(this.record(note).links), at: this.now(), record: record(note) }))];
     const records = this.notes.filter(note => !this.isDirty(note) && this.marksDirty(note)).map(note => ({ path: note.path, hash: quickHash(note.content), record: record(note) }));
-    let count = records.length; const write = () => { try { this.journal?.write(this.root, [...texts, ...records.slice(0, count)]); return true; } catch { return false; } };
-    this.unprotected = false; while (!write()) { if (!count) { this.unprotected = true; break; } count = count >> 1; }
+    let growth = this.growthWaiting().map(note => ({ path: note.path, growth: this.record(note).growth })); const waiting = growth.length;
+    let count = records.length; const write = () => { try { this.journal?.write(this.root, [...texts, ...growth, ...records.slice(0, count)]); return true; } catch { return false; } };
+    this.unprotected = false; while (!write()) { if (!count && !growth.length) { this.unprotected = true; break; } if (count) count = count >> 1; else growth = []; }
+    this.growthKept = !this.unprotected && growth.length === waiting; this.growthJournaled = growth.length > 0;
     this.recordsKept = !this.unprotected && count === records.length; this.tellRecords();
   }
   /** Said once, and once more if it gets worse. */
@@ -373,7 +407,7 @@ export class NoteStore {
     this.on.notice(`출처 기록을 저장하지 못했습니다. 노트 내용은 저장되며, ${this.recordsKept ? '기록은 임시로 보관하고 저장될 때까지 다시 시도합니다.' : '저장될 때까지 다시 시도합니다. 임시 보관소가 모자라 일부 기록은 보관하지 못했습니다. 기록이 저장되기 전에 앱을 닫으면 그 부분은 출처 모름이 됩니다.'}`);
   }
   /** All text is on disk, except entries that could not be brought back at the start. Records may still wait. */
-  settleJournal() { if (this.kept.length || this.notes.some(note => this.marksDirty(note))) this.writeJournal(); else this.journal?.clear(this.root); }
+  settleJournal() { if (this.kept.length || this.growthWaiting().length || this.notes.some(note => this.marksDirty(note) || this.isDirty(note))) this.writeJournal(); else { this.growthJournaled = false; this.journal?.clear(this.root); } }
   async saveNote(note) {
     const record = this.record(note);
     for (let attempt = 0; attempt < 20; attempt++) {
@@ -539,11 +573,12 @@ export class NoteStore {
       for (const note of fresh) { const record = this.record(note); if (!record.growth || mayBelong(record.growth, note.content, this.marksOf(note).origins)) continue; record.growth = null; await this.bridge.asideGrowth(note.path).catch(() => {}); }
       await this.findGrowth(fresh.filter(note => !this.record(note).growth));
     }
+    if (added.length && this.kept.length) { this.returnGrowth(); await this.saveAllGrowth(); }
     for (const path of removed) {
       const note = this.exactly(path);
       if (!note) continue;
       if (this.isDirty(note)) { this.schedule(); continue; } // Saving creates it again.
-      this.forget(note); this.on.text(note, null);
+      this.keepGrowth(note); this.forget(note); this.on.text(note, null);
     }
     for (const { path, record } of records) { const note = this.byPath(path); if (note && !note.readonly) this.absorbRecord(note, record); }
     for (const { path, growth: value } of growth) { const note = this.byPath(path); if (note && !note.readonly) this.absorbGrowth(note, value); }
@@ -599,12 +634,12 @@ export class NoteStore {
       await this.saveGrowth(note);
       const result = await this.bridge.trash(note.path, this.record(note).hash, this.record(note).marks ? toRecord(this.record(note).marks, note.content) : undefined);
       if (result.conflict) { await this.take(result.file); throw new Error('방금 다른 앱에서 바뀐 노트라 옮기지 않았습니다. 내용을 확인해 주세요.'); }
-      this.forget(note);
+      this.keepGrowth(note); this.forget(note);
       if (result.item) this.add(result.item, { deleted: true });
       this.on.list();
     });
   }
-  restore(note) { return this.enqueue(async () => { const file = await this.bridge.restore(note.id); this.forget(note); const back = this.add(file); if (file.recordFailed) { this.marksOf(back); this.recordResult(back, file); this.settleJournal(); } this.on.list(); return back; }); }
-  purge(note) { return this.enqueue(async () => { await this.bridge.purge(note.id); this.forget(note); this.on.list(); }); }
+  restore(note) { return this.enqueue(async () => { const file = await this.bridge.restore(note.id); this.forget(note); const back = this.add(file); if (file.recordFailed) { this.marksOf(back); this.recordResult(back, file); this.settleJournal(); } if (this.kept.length) this.returnGrowth(); if (file.growth) this.record(back).growthDirty = true; await this.saveGrowth(back); this.on.list(); return back; }); }
+  purge(note) { return this.enqueue(async () => { await this.bridge.purge(note.id); const left = this.kept.filter(({ path, growth }) => !growth || path !== note.path || growth.seen?.print !== quickHash(note.content)); if (left.length !== this.kept.length) { this.kept = left; this.settleJournal(); } this.forget(note); this.on.list(); }); }
 }
 const split = path => { const at = path.lastIndexOf('/'); return [at < 0 ? '' : path.slice(0, at), path.slice(at + 1).replace(/\.md$/i, '').normalize('NFC')]; };
