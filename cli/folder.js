@@ -7,7 +7,7 @@ import { FolderVault, textHash } from '../desktop/folder-vault.mjs';
 import { claimsHuman } from '../notes.js';
 import { merge3 } from '../shared/merge.js';
 import { invalidTitle, isHidden, pathKey, safeName } from '../shared/names.js';
-import { fate, put, Refused, withoutLater } from './text.js';
+import { judge, put, Refused, withoutLater } from './text.js';
 
 const number = (name, fallback) => { const value = Number(process.env[name]); return Number.isFinite(value) && value > 0 ? value : fallback; }; // For the tests.
 const PATIENCE = number('FOLIO_WAIT_MS', 8000);   // How long another program may take to save its text.
@@ -164,15 +164,12 @@ export class Folder {
   async keep(rel, first, change, body, passage) {
     let last = first, repaired = 0, torn = 0, end = Date.now() + SETTLE, seen = '', gone = '';
     const again = result => { if (result.same) return; last = { ...last, ...result }; end = Date.now() + SETTLE; seen = ''; };
-    const mine = Object.keys(first.marks.origins).filter(id => first.marks.origins[id].how === 'command' && !first.note.marks?.origins[id]);
+    const mine = Object.keys(first.marks.origins).find(id => first.marks.origins[id].how === 'command' && !first.note.marks?.origins[id]);
     const unsure = () => new Refused('not-kept', `${rel}: 썼지만 노트가 계속 바뀌어 확인하지 못했습니다. 글이 빠졌을 수 있으니 folio read로 확인하세요.`);
     /** `lost` is written again, `late` as well if no record comes. Everything else stays as it is. */
-    const judge = note => {
+    const stateOf = note => {
       if (!note.text && last.text) return 'empty';
-      const theirs = withoutLater(note, last.marks), known = last.marks.origins, own = known[mine.at(-1)]?.text ?? body;
-      // What other commands put in: it stood there before ours, came later, or came back after it was written over.
-      const others = Object.entries({ ...known, ...note.marks?.origins }).filter(([id, { how, text }]) => how === 'command' && text && text !== own && !mine.includes(id) && (!known[id] || last.note.text.includes(text) || note.text.includes(text))).map(([, { text }]) => text);
-      const state = fate(last.note.text, last.text, passage ? theirs : note.text, body, passage, own, others); if (state !== 'lost') return state;
+      const theirs = withoutLater(note, last.marks), state = judge(last, note, mine, body, passage); if (state !== 'lost') return state;
       // Folio puts a new file in the place of the old one, with its record, and had read ours: there it is no accident.
       // Another command does the same, but only adds to what it finds.
       return gone || ([last.file, note.made].includes(note.file) || theirs !== note.text ? 'lost' : note.fits ? 'undone' : 'late');
@@ -180,7 +177,7 @@ export class Folder {
     /** Other commands write text and record in one go, so nothing of theirs is half done here. With `finish`, the record is written, too. */
     const check = finish => this.alone(async () => {
       const note = this.look(rel); if (!note) return { state: 'torn' }; if (note.missing) return { state: 'missing' };
-      const state = judge(note), found = { state, stamp: note.stamp }; if (!finish || ['lost', 'late', 'empty'].includes(state)) return found;
+      const state = stateOf(note), found = { state, stamp: note.stamp }; if (!finish || ['lost', 'late', 'empty'].includes(state)) return found;
       if (!note.fits && note.text !== last.text && Math.abs(Date.now() - note.updated) < RECORD_WAIT && Date.now() < end + SETTLE) return { ...found, soon: true };
       try {
         const back = state !== 'kept' && last.note.marks && note.text === last.note.text; if (back && note.fits) return { ...found, ok: true };
@@ -190,7 +187,11 @@ export class Folder {
     });
     try {
       for (;;) {
-        while (this.late.length) { const file = this.late.shift(), result = await this.takeLate(rel, this.bases.get(file.base) ?? last.note.text, file); again({ ...result, note: { text: file.text } }); }
+        while (this.late.length) {
+          const file = this.late.shift(), result = await this.takeLate(rel, this.bases.get(file.base) ?? last.note.text, file);
+          // If our text had been written over before, what we wrote is still the measure.
+          if (!result.same && judge(last, result, mine, body, passage) === 'kept') again({ ...result, note: { text: file.text } }); else { end = Date.now() + SETTLE; seen = ''; }
+        }
         if (this.stopped) { await this.files.close(); if (this.late.length) continue; await check(true).catch(error => this.warnings.push(error.message)); throw new Refused('not-kept', `${rel}: 쓰기는 했지만 도중에 멈춰서 글이 남았는지 확인하지 못했습니다. folio read로 확인하세요.`); }
         const finish = Date.now() > end && !this.files.late.size; if (!finish && this.stamps(rel) === seen) { await sleep(60); continue; }
         // With our own text there is nothing to judge, and no need to wait for other commands.
@@ -201,7 +202,7 @@ export class Folder {
         if (state === 'late' && Date.now() < end + SETTLE) { const until = Date.now() + RECORD_WAIT; while (Date.now() < until && this.stamps(rel) === found.stamp) await sleep(20); if (this.stamps(rel) !== found.stamp) continue; }
         if (state === 'lost' || state === 'late') {
           if (repaired === REPAIRS) throw new Refused('not-kept', `${rel}: 다른 앱이 계속 덮어써서 글이 노트에 남지 않았습니다.`);
-          const result = await this.commit(rel, note => ['lost', 'late'].includes(judge({ ...note, file: this.inode(rel) })) ? change(note) : null); if (!result.same) repaired++; else if (++torn === TORN) throw unsure(); again(result); continue;
+          const result = await this.commit(rel, note => ['lost', 'late'].includes(stateOf({ ...note, file: this.inode(rel) })) ? change(note) : null); if (!result.same) repaired++; else if (++torn === TORN) throw unsure(); again(result); continue;
         }
         if (state === 'kept') gone = ''; else if (state !== 'empty' || finish) gone ||= state;
         seen = found.stamp; if (!finish || found.soon) { await sleep(60); continue; }

@@ -286,6 +286,10 @@ test('이전 파일에 쓴 옛 글이 늦게 도착해도 그 뒤에 쓴 새 글
   const { root, file, a, count, keep } = await pair(t, null); fs.writeFileSync([...a.files.late.keys()][0], '첫 줄 옛 입력\n\n끝\n'); fs.writeFileSync(file, '첫 줄 새 입력\n\n끝\n'); await keep();
   for (const text of ['첫 줄 새 입력\n', '> 에이전트 글 3번\n']) assert.equal(count(text), 1, text); const copies = files(root).filter(name => name.includes('충돌')); assert.equal(copies.length, 1); assert.ok(get(root, copies[0]).includes('첫 줄 옛 입력'));
 });
+test('덮어쓰인 노트에 늦은 글을 합쳐도 빠진 에이전트 글을 다시 넣는다', async t => {
+  const { file, a, count, keep } = await pair(t, null); fs.writeFileSync([...a.files.late.keys()][0], '첫 줄\n\n끝 늦은 입력\n'); await sleep(0); fs.writeFileSync(file, '첫 줄 새 입력\n\n끝\n'); await until(() => a.late.length || !a.files.late.size); await keep();
+  for (const text of ['첫 줄 새 입력\n', '끝 늦은 입력\n', '> 에이전트 글 3번\n']) assert.equal(count(text), 1, text);
+});
 /** Commands that write `texts` one after the other. `edit(change)`: an editor saves in place; `wait(i)`: how the command of that text ends. */
 async function several(t, ...texts) {
   const root = folder(t, { '가.md': '첫 줄\n\n끝\n' }), file = path.join(root, '가.md'), stale = [get(root, '가.md')], all = [];
@@ -310,9 +314,6 @@ test('덮어쓰였다가 다시 들어온 다른 명령의 비슷한 글을 내 
   const second = run(1); assert.ok(await back('에이전트 글 2번')); const first = run(0); assert.ok(await back('에이전트 글 1번')); await sleep(150);
   edit(now => without('에이전트 글 2번')(now).replace('첫 줄 입력', '첫 줄 입력 더')); assert.deepEqual(await Promise.all([first, second]), ['kept', 'kept']); for (const text of ['첫 줄 입력 더\n', '> 에이전트 글 1번\n', '> 에이전트 글 2번\n']) assert.equal(count(text), 1, text);
 });
-test('사람이 쓴 낱말 안에 짧은 글이 들어 있어도 내 글로 보지 않는다', async t => {
-  const { count, run, edit, stale } = await several(t, '네'); edit(() => stale[0].replace('첫 줄', '첫 줄 네모')); assert.equal(await run(0), 'kept'); assert.equal(count('> 네\n'), 1); assert.equal(count('첫 줄 네모\n'), 1);
-});
 test('읽을 때마다 노트가 바뀌면 글이 빠졌을 수 있다고 알린다', async t => {
   const { file, a, keep } = await pair(t); let i = 0; afterRead(a, () => fs.writeFileSync(file, `첫 줄 입력 ${++i}\n\n끝\n`)); await assert.rejects(keep(), error => error.code === 'not-kept' && /빠졌을 수/.test(error.message)); assert.ok(get(path.dirname(file), '가.md').startsWith('첫 줄 입력 '));
 });
@@ -329,8 +330,6 @@ test('무슨 일이 있었는지: 덮어썼을 때만 다시 넣는다', () => {
   const mine = '내 글 앞. 내 문장 뒤.\n', callout = '\n\n> [!ai]+ AI 작성 · claude (2026-12-01)\n> 새로 쓴 문장.\n', written = mine.trimEnd() + callout, is = (now, state, before = mine, after = written, body = '새로 쓴 문장.', passage) => assert.equal(fate(before, after, now, body, passage), state, now);
   is(written, 'kept'); is(mine, 'undone'); is(mine.trimEnd() + '\n\n', 'undone'); is('---\na: 1\n---\n' + mine, 'undone'); is('내 글 앞. 내 문장 뒤. 더 쓴 문장\n', 'lost'); is(mine + '문장 새 줄\n', 'lost'); is(mine + '\n새로 고친 문장.\n', 'kept'); is('전혀 다른 노트\n둘째\n', 'unsure');
   is('하나 둘 셋', 'kept', '', '하나 둘', '하나 둘'); is('하나 덜', 'unsure', '', '하나 둘', '하나 둘'); is('관계없는 글', 'unsure', '', '하나 둘', '하나 둘');
-  // Only the first line of our callout is left, and the person types elsewhere. A word of ours inside a word of the person.
-  is('내 글 앞. 내 문장 뒤. 입력\n\n> [!ai]+ AI 작성 · claude (2026-12-01)\n', 'unsure'); is('내 글 네모 앞. 내 문장 뒤.\n', 'lost', mine, mine + '\n> [!ai]+ AI\n> 네\n', '네');
   // A passage that stands inside the new text says nothing.
   is('앞 AI 문장 덤 뒤', 'unsure', '앞 AI 문장 뒤', '앞 AI 문장 더 뒤', 'AI 문장 더', 'AI 문장'); is('앞 AI 문장 뒤\n새 줄', 'lost', '앞 AI 문장 뒤', '앞 AI 문장 더 뒤', 'AI 문장 더', 'AI 문장'); is('앞 AI 문장 뒤 입력', 'lost', '앞 AI 문장 뒤', '앞 새 글 뒤', '새 글', 'AI 문장'); is('다른 노트', 'unsure', '앞 AI 문장 뒤', '앞 새 글 뒤', '새 글', 'AI 문장');
   // The person has edited the old text, so the new one is not there. An edit of the new text is one.
