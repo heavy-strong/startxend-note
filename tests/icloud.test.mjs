@@ -151,6 +151,14 @@ test('“가 2.json”의 내 글은 노트의 글이 그 기록의 글과 똑�
   const { store, note } = await open(t, root, cloud); assert.deepEqual(kinds(store, note('가')), [[4, 'm']]); assert.deepEqual(kinds(store, note('나')), [[6, 'u']]); assert.ok(store.record(note('다')).waiting); assert.equal(store.confirm([note('다')]).count, 0);
   fs.writeFileSync(path.join(root, '나.md'), text); assert.ok(await until(() => kinds(store, note('나'))[0][1] === 'm')); // Now it is that text.
 });
+test('저장한 바로 뒤에 다른 프로그램이 바꿔 놓은 노트와 기록과 생각 기록을 놓치지 않는다', async t => {
+  const root = tempFolder(t), text = 'AI 글\n', note1 = put(root, '가.md', '첫 줄\n'), note2 = put(root, '나.md', text), record = put(root, '.folio/authorship/나.json', recordOf(text, [[text.length, 'unknown']], {})), growth = path.join(root, '.folio/growth/나.json'), { store, note, vault } = await openStore(t, root); await sleep(1200);
+  const { renameSync } = fs, theirs = new Map(), place = (file, made) => theirs.set(file, made); t.after(() => { fs.renameSync = renameSync; });
+  fs.renameSync = (from, to) => { renameSync(from, to); const make = theirs.get(to); if (make) { theirs.delete(to); fs.writeFileSync(to + '.x', make(fs.readFileSync(to, 'utf8'))); renameSync(to + '.x', to); } };
+  place(note1, () => '첫 줄\n내 글\n다른 앱의 글\n'); place(record, now => { const { text: all } = JSON.parse(now); return recordOf(all, [[5, 'ai', 'x1'], [all.length - 5, 'unknown']]); }); place(growth, now => { const value = JSON.parse(now); return JSON.stringify({ ...value, entries: [...value.entries, { ...value.entries[0], id: 'two' }] }); });
+  store.edit(note('가'), '첫 줄\n내 글\n'); store.edit(note('나'), text + '더\n'); await store.flush(); await store.addGrowth(note('나'), [{ id: 'one', type: 'thought', time: '2026-12-01T00:00:00.000Z', day: '2026-12-01', sources: [], subject: '나' }]); assert.equal(theirs.size, 0); fs.renameSync = renameSync;
+  await sleep(300); await vault.refresh(); assert.ok(await until(() => note('가').content.includes('다른 앱의 글'), 2000), '노트'); assert.ok(await until(() => kinds(store, note('나'))[0][1] === 'a', 2000), '기록'); assert.ok(await until(() => store.growthOf(note('나')).some(({ id }) => id === 'two'), 2000), '생각 기록'); assert.ok(fs.existsSync(note2));
+});
 test('기록보다 이름이 먼저 바뀐 노트도 기록이 오면 다시 찾는다', async t => {
   const root = tempFolder(t), cloud = iCloud(t), text = 'AI 글\n'; put(root, '새 이름.md', text); cloud.evict(put(root, '.folio/authorship/옛 이름.json', recordOf(text)), 'slow'); const { store, note } = await open(t, root, cloud); assert.ok(await until(() => kinds(store, note('새 이름'))[0][1] === 'a'));
 });

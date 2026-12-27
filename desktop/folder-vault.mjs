@@ -122,14 +122,15 @@ export class FolderVault {
     return path.join(path.dirname(rel), name);
   }
   readJson(full, { strict = false, want = true } = {}) {
-    try { const { bytes } = this.readHere(full), value = JSON.parse(bytes); return value && typeof value === 'object' ? { value, hash: hashOf(bytes) } : null; }
+    try { const { bytes, stat } = this.readHere(full), value = JSON.parse(bytes); return value && typeof value === 'object' ? { value, hash: hashOf(bytes), stamp: FolderVault.stamp(stat) } : null; }
     catch (error) { if (want && isAwayError(error)) this.want(full); if (!gone(error) && !(error instanceof SyntaxError)) { if (strict) throw error; if (!isAwayError(error)) this.onError(error); } return null; }
   }
+  /** `stamp` is the one of our file, taken before it comes to its place: afterwards another program's could be there already. */
   writeJson(full, value) {
-    const bytes = JSON.stringify(value), temp = path.join(this.ownFolder('tmp'), randomUUID());
+    const bytes = JSON.stringify(value), temp = path.join(this.ownFolder('tmp'), randomUUID()); let stamp;
     fs.mkdirSync(path.dirname(full), { recursive: true, mode: 0o700 });
-    try { fs.writeFileSync(temp, bytes, { flag: 'wx', mode: 0o600 }); fs.renameSync(temp, full); } finally { fs.rmSync(temp, { force: true }); }
-    return hashOf(bytes);
+    try { fs.writeFileSync(temp, bytes, { flag: 'wx', mode: 0o600 }); stamp = FolderVault.stamp(fs.statSync(temp)); fs.renameSync(temp, full); } finally { fs.rmSync(temp, { force: true }); }
+    return { hash: hashOf(bytes), stamp };
   }
   /** A record somebody else wrote since we last looked, or null. `aside`: ours is about to take the place of a damaged one, which is kept. */
   newRecord(rel, { aside = false } = {}) {
@@ -158,7 +159,7 @@ export class FolderVault {
   }
   fileRecord({ version, ...rest }) { return { version, hash: textHash(rest.text), ...rest }; }
   writeRecord(rel, record) { this.keepStamp(rel, this.writeJson(this.recordFile(rel), this.fileRecord(record))); this.recordWork(() => this.watchRecords()); }
-  keepStamp(rel, hash) { this.records.set(rel, hash); this.recordStamps.set(rel, FolderVault.stamp(fs.statSync(this.recordFile(rel)))); }
+  keepStamp(rel, { hash, stamp }) { this.records.set(rel, hash); this.recordStamps.set(rel, stamp); }
   moveRecord(from, to) {
     const old = this.recordFile(from);
     if (!fs.existsSync(old)) return;
@@ -221,7 +222,7 @@ export class FolderVault {
       orphans.delete(hash);
       const target = this.recordFile(note.path);
       fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 }); fs.renameSync(path.join(top, found.name), target);
-      this.keepStamp(note.path, found.hash); note.record = found.value; delete note.record.text; delete note.copies;
+      this.keepStamp(note.path, found); note.record = found.value; delete note.record.text; delete note.copies;
     }
   }
   /** Records whose note is gone, by the hash of their text: the note may have been renamed while no app was open. */
@@ -250,7 +251,7 @@ export class FolderVault {
   // ── Thoughts, checks and questions (docs/growth.md) ──────────────────────
   growthFile(rel) { return this.recordFile(rel, 'growth'); }
   growthNames() { const top = path.join(this.own, 'growth'); if (!this.ownStat(this.own) || !this.ownStat(top)) return []; return fs.readdirSync(top, { recursive: true, withFileTypes: true }).filter(item => item.isFile() && item.name.endsWith('.json')).map(item => path.relative(top, path.join(item.parentPath, item.name))); }
-  noteGrowth(full) { this.growthSeen.set(path.relative(path.join(this.own, 'growth'), full), FolderVault.stamp(fs.statSync(full))); }
+  noteGrowth(full, stamp = FolderVault.stamp(fs.statSync(full))) { this.growthSeen.set(path.relative(path.join(this.own, 'growth'), full), stamp); }
   /** The entries in a file, or null if there is none. A file that is there but cannot be understood is an error. */
   loadGrowth(full) {
     if (!fs.existsSync(full)) return null;
@@ -264,14 +265,14 @@ export class FolderVault {
     if (!fs.existsSync(this.file(rel))) return { missing: true };
     return this.recordWork(() => {
       const full = this.growthFile(rel), there = this.loadGrowth(full), growth = mergeGrowth(there, readGrowth(value));
-      if (!holds(there, growth)) { this.writeJson(full, growth); this.noteGrowth(full); this.recordWork(() => this.watchRecords()); }
+      if (!holds(there, growth)) { this.noteGrowth(full, this.writeJson(full, growth).stamp); this.recordWork(() => this.watchRecords()); }
       return { growth };
     });
   }
   moveGrowth(from, to) {
     const old = this.growthFile(from); if (!fs.existsSync(old)) return;
     const next = this.growthFile(to), there = fs.statSync(next, { throwIfNoEntry: false }); if (there && there.ino !== fs.statSync(old).ino) this.asideGrowth(to);
-    fs.mkdirSync(path.dirname(next), { recursive: true, mode: 0o700 }); fs.renameSync(old, next); this.noteGrowth(next);
+    fs.mkdirSync(path.dirname(next), { recursive: true, mode: 0o700 }); const stamp = FolderVault.stamp(fs.statSync(old)); fs.renameSync(old, next); this.noteGrowth(next, stamp);
   }
   /** Another note had this name before. Its file is kept, but not for the note that has the name now. */
   asideGrowth(rel) {
@@ -485,7 +486,7 @@ export class FolderVault {
     if (bytes.equals(current.bytes)) return { hash: before.hash, updated: before.updated, ...(record && this.saveRecord(rel, record)) };
     this.keepHistory(rel, current.bytes);
     const temp = path.join(this.ownFolder('tmp'), randomUUID());
-    const old = temp + '.old';
+    const old = temp + '.old'; let stat;
     try {
       const tagged = copyToReplace(full, temp); // Permissions come along in any case.
       this.fill(temp, bytes, current.stat.birthtimeMs / 1000); // A `Date` would round it, and by it a note is known again.
@@ -493,10 +494,11 @@ export class FolderVault {
       if (!check) return { missing: true };
       if (!check.bytes?.equals(current.bytes)) return { conflict: true, file: this.outside(rel, this.describe(rel, check.bytes, check.stat), check) };
       try { fs.linkSync(full, old); } catch (error) { if (!noLinks(error)) throw error; }
+      stat = fs.statSync(temp); // Before it comes to its place: afterwards another program's file could be there already.
       fs.renameSync(temp, full); if (!tagged) this.onError(new Error(`${rel}: Finder 태그를 새 파일로 옮기지 못했습니다.`));
     } finally { fs.rmSync(temp, { force: true }); }
     this.watchLateWrite(rel, old, before.hash);
-    const stat = fs.statSync(full), created = madeAt(stat), here = path => pathKey(path) === pathKey(rel);
+    const created = madeAt(stat), here = path => pathKey(path) === pathKey(rel);
     // Not every disk keeps the creation date. The list has to know the note by the new one then.
     const goals = this.links?.flatMap(item => item.changes.map(({ goal }) => goal)).filter(goal => goal.created !== created && here(goal.path)) ?? []; for (const goal of goals) goal.created = created;
     if (goals.length || this.links?.some(item => here(item.path))) this.linked(this.links.filter(item => !here(item.path)));
