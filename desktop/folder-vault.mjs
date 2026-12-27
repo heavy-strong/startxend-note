@@ -365,7 +365,7 @@ export class FolderVault {
   /** One try to bring a file here is over. The watcher may report it, too; then nothing is left to do. */
   fetched(full, reason) {
     if (this.closed) return; const rel = path.relative(this.root, full).split(path.sep).join('/');
-    if (!rel.startsWith('.folio/')) { if (!reason) { this.pending.add(rel); this.schedule(); } else if (this.known.get(rel)?.away) this.onChange({ away: [{ path: rel, reason }] }); return; }
+    if (!rel.startsWith('.folio/')) { if (!reason) { this.pending.add(rel); this.schedule(); if (this.known.get(rel)?.away === undefined) this.onChange({ here: [rel] }); } else if (this.known.get(rel)?.away) this.onChange({ away: [{ path: rel, reason }] }); return; }
     if (reason) return;
     if (rel.startsWith('.folio/authorship/')) { this.pendingRecords.add(rel.slice(18)); this.schedule(); }
     else if (rel.startsWith('.folio/growth/')) { this.pendingGrowth = true; this.schedule(); }
@@ -773,6 +773,8 @@ export class FolderVault {
     for (let attempt = 0; ; attempt++) {
       const now = fs.statSync(path.join(this.root, rel), { throwIfNoEntry: false });
       const full = path.join(this.root, rel), same = Boolean(now) && FolderVault.sameStamp(known?.stamp, FolderVault.stamp(now));
+      // Tried in vain, and here now: Finder or another app has read it. Unsaved text may wait for that.
+      if (now && known && !known.away && this.fetcher?.failed(full) && !this.cloud.isAway(full, now)) { this.fetcher.forget(full); this.onChange({ here: [rel] }); }
       // Only its content came or went: iCloud reports that like a change. Reading would bring back what macOS has just taken away to get space.
       if (same && !known.away) return null;
       if (now && now.size <= MAX_NOTE && this.cloud.isAway(full, now)) { if (known?.away && !same) known.stamp = FolderVault.stamp(now); void this.want(full); return null; } // Its end is reported by `fetched`.

@@ -95,6 +95,8 @@ export class Fetcher {
     if (!job.queued) { job.queued = new Promise(resolve => { job.tell = resolve; }); this.waiting.push(job); this.next(); }
     return job.queued ?? job.run;
   }
+  failed(full) { const job = this.jobs.get(full); return Boolean(job) && !job.run && !job.queued; }
+  forget(full) { clearTimeout(this.jobs.get(full)?.timer); this.jobs.delete(full); }
   next() { while (this.busy < this.slots && this.waiting.length && !this.stopped) { const job = this.waiting.shift(); if (job.queued && !job.run) void this.start(job, true); } }
   start(job, counted) {
     if (counted) this.busy++; job.tries++;

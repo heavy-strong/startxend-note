@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { FolderVault, textHash } from '../desktop/folder-vault.mjs';
 import { Notes } from '../obsidian-plugin/src/notes.js';
@@ -130,6 +130,13 @@ test('folio: 받을 수 있으면 받아서 읽고 쓰고, 못 받으면 쓰지 
 test('folio: 출처 기록만 받지 못했으면 사람의 글을 출처 모름으로 보고 바꾸지 않는다', async t => {
   const root = tempFolder(t), cloud = iCloud(t), text = '사람의 글\n'; put(root, '.folio/opened', ''); put(root, '가.md', text); const record = put(root, '.folio/authorship/가.json', recordOf(text, [[text.length, 'me']], {})), bytes = fs.readFileSync(record); cloud.evict(record, 'empty');
   const result = await command(root, cloud, ['append', '가', '--agent', 'claude'], 'AI'); assert.equal(result.exit, 10); assert.equal(get(root, '가.md'), text); cloud.mode(record); assert.deepEqual((await command(root, cloud, ['read', '가'])).kinds, { me: 100 }); assert.deepEqual(fs.readFileSync(record), bytes);
+});
+
+test('여러 번 받지 못한 파일도 다시 여기에 있으면 기다리던 글이 저절로 저장된다', async t => {
+  const root = tempFolder(t), cloud = iCloud(t), file = put(root, '가.md', '첫 줄\n'), { store, note, vault } = await openStore(t, root, { cloud: cloud.cloud(), fetching: { pauses: [50, 50] } }); await sleep(1200); let skip = 0; const { now } = store; store.now = () => now() + skip;
+  cloud.evict(file, 'empty'); store.edit(note('가'), '첫 줄\n쓴 글\n'); for (let i = 0; i < 4; i++) { await store.flush().catch(() => {}); await sleep(300); skip += 61_000; } const record = store.record(note('가')); assert.equal(record.lacking, 'failed'); assert.equal(record.lackTries, 3); assert.ok(cloud.isAway(file));
+  cloud.mode(file); spawnSync(path.join(cloud.tools, 'cat'), [file]); assert.ok(!cloud.isAway(file)); // Finder has opened it.
+  assert.ok(await until(() => get(root, '가.md') === '첫 줄\n쓴 글\n', 3000)); assert.equal(record.lacking, ''); assert.equal(vault.fetcher.jobs.size, 0); await store.flush();
 });
 
 // ── 6. 출처 기록 ──────────────────────────────────────────────────────────────

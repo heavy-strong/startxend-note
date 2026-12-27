@@ -666,7 +666,8 @@ export class NoteStore {
     if (links.length || this.listed) await this.keepList();
     this.on.away(came);
   }
-  async external({ changed = [], added = [], removed = [], renamed = [], late = [], folders = null, records = [], growth = [], lostGrowth = null, away = [], trash = [], starred = null, first = [] }) {
+  async external({ changed = [], added = [], removed = [], renamed = [], late = [], folders = null, records = [], growth = [], lostGrowth = null, away = [], trash = [], starred = null, first = [], here = [] }) {
+    for (const path of here) { const note = this.byPath(path), record = note && this.record(note); if (record?.lacking !== 'failed') continue; record.lacking = ''; record.lackTries = 0; this.schedule(0); this.on.lack(note); } // Not only when the person asks.
     if (away.length) { const notes = []; for (const { path, reason } of away) { const note = this.byPath(path); if (note?.away) { note.away = 'failed'; note.reason = reason; notes.push(note); } } this.on.away(notes); }
     for (const item of trash) { const note = this.notes.find(note => note.deleted && note.id === item.id); if (note) this.forget(note); this.add(item, { deleted: true }); }
     if (starred) { const keys = new Set(starred.map(pathKey)); let more = false; for (const note of this.notes) if (!note.deleted) { if (keys.has(pathKey(note.path))) note.star = true; else more ||= note.star; } if (more) await this.saveStars(); }
