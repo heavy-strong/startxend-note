@@ -170,6 +170,11 @@ for (const known of ['기록 없음', '출처 모름', 'AI']) for (const late of
   const { store, note } = await openStore(t, root); if (late) { await sleep(200); leave(); } assert.ok(await until(() => kinds(store, note('회의')).at(-1)[1] === 'a')); await store.flush(); // What it says about AI is taken.
   assert.ok(!kinds(store, note('회의')).some(([, mark]) => mark === 'm'), JSON.stringify(kinds(store, note('회의')))); assert.ok(!store.isClaimed(note('회의'))); assert.ok(!get(root, '.folio/authorship/회의.json').includes('"me"')); assert.ok(!get(root, '회의.md').includes('authorship: human'));
 });
+test('Obsidian 플러그인과 folio 명령도 지운 노트 “회의 2”의 기록에서 내 글을 받지 않는다', async t => {
+  const root = tempFolder(t), cloud = iCloud(t), same = '다음 주 월요일까지 예산안을 다시 검토한다.\n', text = '에이전트가 정리한 내용\n\n' + same; put(root, '.folio/opened', ''); put(root, '회의.md', text); put(root, '.folio/authorship/회의 2.json', recordOf(same, [[same.length, 'me']], {}));
+  const notes = new Notes(root, { shows: () => true }); t.after(() => notes.close()); await notes.start(); assert.deepEqual(notes.get('회의.md').marks.runs, [[text.length, 'u']]);
+  const read = await command(root, cloud, ['read', '회의']); assert.equal(read.exit, 0); assert.ok(!JSON.stringify(read).includes('"me"'), JSON.stringify(read));
+});
 test('“가 2.json”의 내 글은 노트의 글이 그 기록의 글과 똑같을 때만 붙고, 기다리는 기록을 대신하지 않는다', async t => {
   const root = tempFolder(t), cloud = iCloud(t), text = '내 글\n'; put(root, '.folio/opened', ''); put(root, '가.md', text); put(root, '나.md', text + '더\n'); for (const name of ['가', '나']) { put(root, `.folio/authorship/${name}.json`, recordOf(get(root, name + '.md'), [[get(root, name + '.md').length, 'unknown']], {})); put(root, `.folio/authorship/${name} 2.json`, recordOf(text, [[text.length, 'me']], {})); }
   put(root, '다.md', text); cloud.evict(put(root, '.folio/authorship/다.json', recordOf(text)), 'empty'); put(root, '.folio/authorship/다 2.json', recordOf('AI 글\n다른 글\n', [[5, 'ai', 'x1'], [5, 'me']]));
