@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { backlinks, buildIndex, dailyTemplate, expandTemplate, folderTree, frontmatter, hasTag, info, renameLinks, resolve, search, snippet } from '../notes.js';
+import { backlinks } from '../links.js';
+import { buildIndex, dailyTemplate, expandTemplate, folderTree, frontmatter, hasTag, info, renameLinks, resolve, search, snippet } from '../notes.js';
 let count = 0;
 const note = (title, content = '', extra = {}) => ({ id: 'n' + ++count, title, content, folder: '', tags: [], star: false, created: 1, updated: count, deleted: false, ...extra });
 const apply = changes => changes.forEach(({ note: n, content }) => { n.content = content; });

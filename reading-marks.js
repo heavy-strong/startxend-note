@@ -67,7 +67,7 @@ export function readingMarks(state) {
     let lost = false; if (cursor < from || cursor > to) cursor = from;
     for (const child of token.children) {
       const text = child.type === 'text' || child.type === 'code_inline' ? child.content : child.type === 'tag' ? '#' + child.content : child.type === 'wiki' ? child.meta.target : null;
-      if (child.type === 'link_close' && !lost) { const url = source.slice(cursor, to).match(URL_PART); if (url) cursor += url[0].length; }
+      if (child.type === 'link_close' && !lost) { const url = source.slice(cursor, to).match(URL_PART); if (url) cursor += child.meta?.length ?? url[0].length; }
       if (!text) continue;
       let at = lost ? -1 : locate(text, cursor, to);
       if (at >= 0 && child.type === 'wiki' && child.meta.label) {

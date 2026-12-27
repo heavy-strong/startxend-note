@@ -9,6 +9,7 @@ import { tags } from '@lezer/highlight';
 import { authorship, marks, origin, setMarks, shownMarks } from './authorship/extension.js';
 import { edits } from './authorship/core.js';
 import { dressed } from './growth.js';
+import { linksOf } from './links.js';
 import { frontmatter } from './notes.js';
 
 /** The only way the app itself changes text. Typing and pasting go through CodeMirror directly. */
@@ -145,8 +146,9 @@ export function createEditor(parent, { onChange, onOpenLink, suggest, onPaste, o
       const at = view.posAtCoords({ x: event.clientX, y: event.clientY });
       if (at === null) return false;
       const line = view.state.doc.lineAt(at), hit = [...line.text.matchAll(LINK)].find(match => at >= line.from + match.index && at <= line.from + match.index + match[0].length);
-      if (!hit) return false;
-      event.preventDefault(); onOpenLink(hit[1].trim()); return true;
+      const link = !hit && linksOf({ content: view.state.doc.toString() }).find(link => link.how === 'markdown' && at >= link.from && at <= link.to);
+      if (!hit && !link) return false;
+      event.preventDefault(); if (hit) onOpenLink(hit[1].trim()); else onOpenLink(link.address, 'markdown'); return true;
     } }),
     editable.of([]),
   ];

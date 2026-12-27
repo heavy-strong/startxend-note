@@ -2,8 +2,10 @@ import { localDay, validateVault } from './core.js';
 import { editedSentences, follow, kindOf, LABELS, onlyKind, originOf, percentages, sentences, shares } from './authorship/core.js';
 import { answerPaste, confirmMine, correctOrigin, updateOrigin } from './authorship/extension.js';
 import { escapeHTML as esc, markdown } from './markdown.js';
-import { backlinks, buildIndex, dailyTemplate, folderTree, frontmatter, hasTag, inFolder, info, linkable, norm, renameLinks, resolve, search as searchNotes, snippet, templateChanges, templates } from './notes.js';
+import { backlinks, leadsTo } from './links.js';
+import { buildIndex, dailyTemplate, folderTree, frontmatter, hasTag, inFolder, info, linkable, norm, renameLinks, search as searchNotes, snippet, templateChanges, templates } from './notes.js';
 import { createEditor, format } from './editor.js';
+import { createGraph } from './graph-view.js';
 import { createGrowth } from './growth-view.js';
 import { NoteStore } from './store.js';
 import { decodeText } from './text.js';
@@ -45,7 +47,7 @@ let refreshTimer;
 const refreshSoon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => { index = buildIndex(active()); if ($('#editor-dialog').open) refreshSide(); else render(); }, 200); };
 const active = () => store.notes.filter(note => !note.deleted);
 const current = () => store.notes.find(note => note.id === currentId && !note.deleted);
-const lookup = target => { const { note } = resolve(index, target, current()); return note && { content: note.content, get marks() { return store.marksOf(note); } }; };
+const lookup = (target, { how, from } = {}) => { const { note } = leadsTo(index, { how, address: target }, from ?? current()); return note && { note, content: note.content, get marks() { return store.marksOf(note); } }; };
 const message = error => String(error?.message ?? error).replace(/Error invoking remote method '[^']+': (Error: )?/, '');
 
 // A popover shares the top layer with modal dialogs, so messages stay visible above the editor.
@@ -69,36 +71,27 @@ function render() {
   $('#tag-count').textContent = tags.length; $('#total-notes').textContent = notes.length + '개의 노트';
   $('#page-title').innerHTML = esc(sectionTitle()) + '<span class="heading-dot">.</span>'; $('#current-section').textContent = sectionTitle();
   $('#dashboard').hidden = section !== 'all'; $('#confirm-folder').hidden = section !== 'folder'; $('#graph-view').hidden = section !== 'graph'; $('#growth-view').hidden = section !== 'growth'; $('#notes-grid').hidden = $('.notes-toolbar').hidden = ['graph', 'growth'].includes(section);
+  document.body.classList.toggle('graph-open', section === 'graph');
+  if (section === 'graph') { if (ready) void graph.show(); return; }
   if (section === 'growth') { if (growth && ready) growth.render($('#growth-view')); return; }
   const list = (section === 'trash' ? trash : notes).filter(note => ({ star: () => note.star, folder: () => inFolder(note, filter), tag: () => hasTag(note, filter), daily: () => /^\d{4}-\d{2}-\d{2}$/.test(note.title) })[section]?.() ?? true);
   list.sort((a, b) => sort === 'title' ? a.title.localeCompare(b.title, 'ko') : b[sort] - a[sort]);
   $('#note-count').textContent = list.length + '개의 노트';
   $('#notes-grid').className = 'notes-grid ' + (view === 'list' ? 'list' : ''); $('#view-grid').classList.toggle('active', view === 'grid'); $('#view-list').classList.toggle('active', view === 'list');
   $('#notes-grid').innerHTML = list.slice(0, shown).map(card).join('') + (list.length > shown ? `<button class="more" data-more>노트 ${list.length - shown}개 더 보기</button>` : '') || `<div class="empty">${ready ? '아직 노트가 없어요.<br>새로운 생각을 기록해 보세요.' : ''}</div>`;
-  if (section === 'graph') drawGraph();
 }
 function card(note) {
   const tag = note.deleted ? 'div' : 'button', parsed = info(note);
   return `<${tag} class="note-card" ${note.deleted ? '' : `data-note="${note.id}"`}><div class="card-top"><span class="note-icon">▤</span><span>${note.star ? '★' : ''}</span></div><h3>${esc(note.title)}</h3><p>${esc(note.readonly || parsed.text.slice(0, 400).replace(/[#*\[\]>`]/g, '').slice(0, 160))}</p><div class="card-tags">${parsed.tags.slice(0, 3).map(item => `<span># ${esc(item)}</span>`).join('')}</div><div class="card-bottom"><span>▱ ${esc(note.folder || '미분류')}</span><span>${new Date(note.updated).toLocaleDateString('ko-KR', { month: 'short', day: 'numeric' })}</span></div>${note.deleted ? `<div class="trash-actions"><button data-restore="${note.id}">복원</button><button data-purge="${note.id}">영구 삭제</button></div>` : ''}</${tag}>`;
 }
 function go(next, value = '') { section = next; filter = value; shown = PAGE; document.body.classList.remove('menu-open'); render(); }
-function drawGraph() {
-  // Thousands of dots are neither readable nor fast, so show the best connected notes.
-  const LIMIT = 400, all = active(), edges = [], degree = new Map();
-  for (const from of all) for (const to of new Set(info(from).links.map(link => resolve(index, link.target, from).note))) if (to && to !== from) { edges.push([from, to]); for (const note of [from, to]) degree.set(note, (degree.get(note) ?? 0) + 1); }
-  const notes = all.length > LIMIT ? [...all].sort((a, b) => (degree.get(b) ?? 0) - (degree.get(a) ?? 0)).slice(0, LIMIT) : all;
-  $('#graph-note').textContent = all.length > LIMIT ? `노트 ${all.length}개 중 연결이 많은 ${LIMIT}개를 표시합니다` : '노트를 선택하면 열립니다';
-  const place = new Map(notes.map((note, i) => { const angle = i / Math.max(notes.length, 1) * Math.PI * 2; return [note, { x: 500 + Math.cos(angle) * Math.min(350, 100 + notes.length * 22), y: 300 + Math.sin(angle) * 210 }]; })), names = notes.length <= 60;
-  $('#graph').innerHTML = edges.filter(([a, b]) => place.has(a) && place.has(b)).map(([a, b]) => { const p = place.get(a), q = place.get(b); return `<line x1="${p.x}" y1="${p.y}" x2="${q.x}" y2="${q.y}"/>`; }).join('')
-    + notes.map(note => { const p = place.get(note); return `<g data-note="${note.id}" tabindex="0" role="button" aria-label="${esc(note.title)}"><title>${esc(note.title)}</title><circle cx="${p.x}" cy="${p.y}" r="${names ? 10 + Math.min((degree.get(note) ?? 0) * 2, 14) : 4}"/>${names ? `<text x="${p.x}" y="${p.y + 37}" text-anchor="middle">${esc(note.title.slice(0, 24))}</text>` : ''}</g>`; }).join('');
-}
 
 // ── Editor ─────────────────────────────────────────────────────────────────
 let selectFrame;
 const editor = createEditor($('#note-content'), {
   onChange(text, marks) { const note = current(); if (!note) return; store.edit(note, text, marks); schedulePreview(); },
   onPaste: askOrigin,
-  onOpenLink: target => openLink(target),
+  onOpenLink: (target, how) => openLink(target, { how }),
   onUnfold: () => growth.unfold(),
   onSelect: () => { cancelAnimationFrame(selectFrame); selectFrame = requestAnimationFrame(() => growth.showTarget()); },
   suggest,
@@ -109,6 +102,8 @@ function suggest(query) {
 }
 /** Tells the page that entries or folding changed. */
 const growth = createGrowth({ store, editor, current, active, mode: () => mode(), toast, lookup, suggest, remember, ask: (label, value) => ask(label, value), createNote: (title, text, marks) => createNote(title, text, '', marks), changed: () => { if ($('#editor-dialog').open && current()) updatePreview(); }, closed: () => { if (!$('#editor-dialog').open) render(); } });
+const graph = createGraph({ root: () => store.root, notes: active, index: () => index, open: id => openNote(id), create: (target, from) => openLink(target, { from }), toast });
+if (navigator.webdriver) window.folioGraph = graph; // For the browser tests.
 const trail = { back: [], forward: [] };
 const mode = () => $('.writing-area').dataset.mode;
 let previewTimer, drawTime = 0;
@@ -165,8 +160,9 @@ async function openNote(id, { heading = '', step = null, from, to } = {}) {
   else if (mode() !== 'preview' && !note.readonly) editor.view.focus();
 }
 async function navigate(from, to) { while (trail[from].length) { const id = trail[from].pop(); if (!store.notes.some(note => note.id === id && !note.deleted)) continue; trail[to].push(currentId); await openNote(id, { step: from }); return; } }
-async function openLink(target) {
-  const from = current(), hit = resolve(index, target, from);
+/** `how` is 'markdown' for the address of `[text](address)`. */
+async function openLink(address, { how, from = current() } = {}) {
+  const hit = leadsTo(index, { how, address }, from), { target } = hit;
   if (hit.note) return openNote(hit.note.id, { heading: hit.heading });
   if (!hit.title) return;
   if (store.notes.some(note => note.deleted && norm(note.title) === norm(hit.title))) return toast(`“${hit.title}” 노트는 휴지통에 있습니다. 복원한 뒤 다시 시도하세요.`);
@@ -301,8 +297,8 @@ async function ask(label, value = '') {
 }
 function download(name, data, type) { const url = URL.createObjectURL(new Blob([data], { type })), link = document.createElement('a'); link.href = url; link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
 let picking = 'note';
-const commands = [['새 노트', 'new', '⌘N'], ['오늘의 노트', 'daily', ''], ['템플릿 삽입', 'template', ''], ['그래프 뷰', 'graph', '⌘G'], ['편집·읽기 전환', 'mode', '⌘E'], ['출처 표시 전환', 'show', ''], ['고른 글이나 이 노트를 내 글로 확정', 'confirm', ''], ['고른 글의 출처 바로잡기', 'correct', ''], ['이 폴더를 내 글로 확정', 'confirm-folder', ''], ['내 글 확정 되돌리기', 'undo-confirm', ''], ['내 생각 먼저 쓰기', 'thought', ''], ['접어 둔 AI 글 펼치기', 'unfold', ''], ['내 말로 다시 쓰기', 'rewrite', ''], ['AI 글 확인 상태: 출처 확인', 'checked', ''], ['AI 글 확인 상태: 틀림', 'wrong', ''], ['AI 글 확인 상태: 미확인', 'unchecked', ''], ['다시 떠올리기에 추가', 'recall', ''], ['생각이 바뀌었어요', 'change', ''], ['이 노트의 AI 글 접어 두기 켜기·끄기', 'fold', ''], ['돌아보기', 'growth', ''], ['테마 변경', 'theme', ''], ...(desktop ? [['다른 폴더 열기', 'vaults', '']] : []), ['설정', 'settings', '⌘,']];
-const run = id => ({ new: () => createNote(), daily, template: () => showSearch('', 'template'), graph: () => { $('#editor-dialog').close(); go('graph'); }, growth: () => { $('#editor-dialog').close(); go('growth'); }, ...Object.fromEntries(Object.entries({ thought: () => growth.thought(), unfold: () => growth.unfold(), rewrite: () => growth.rewrite(), recall: () => growth.addRecall(), change: () => growth.change(), fold: () => growth.toggleFold(), checked: () => growth.setState('checked'), wrong: () => growth.setState('wrong'), unchecked: () => growth.setState('unchecked') }).map(([name, work]) => [name, () => $('#editor-dialog').open ? work() : toast('먼저 노트를 여세요.')])), mode: toggleMode, show: nextShow, confirm: () => $('#editor-dialog').open ? confirmHere() : toast('먼저 노트를 여세요.'), correct: correctHere, 'confirm-folder': confirmFolder, 'undo-confirm': undoConfirm, theme, vaults: showVaults, settings: () => $('#settings-dialog').showModal() })[id]?.();
+const commands = [['새 노트', 'new', '⌘N'], ['오늘의 노트', 'daily', ''], ['템플릿 삽입', 'template', ''], ['그래프 뷰', 'graph', '⌘G'], ['이 노트 주변 그래프', 'around', ''], ['편집·읽기 전환', 'mode', '⌘E'], ['출처 표시 전환', 'show', ''], ['고른 글이나 이 노트를 내 글로 확정', 'confirm', ''], ['고른 글의 출처 바로잡기', 'correct', ''], ['이 폴더를 내 글로 확정', 'confirm-folder', ''], ['내 글 확정 되돌리기', 'undo-confirm', ''], ['내 생각 먼저 쓰기', 'thought', ''], ['접어 둔 AI 글 펼치기', 'unfold', ''], ['내 말로 다시 쓰기', 'rewrite', ''], ['AI 글 확인 상태: 출처 확인', 'checked', ''], ['AI 글 확인 상태: 틀림', 'wrong', ''], ['AI 글 확인 상태: 미확인', 'unchecked', ''], ['다시 떠올리기에 추가', 'recall', ''], ['생각이 바뀌었어요', 'change', ''], ['이 노트의 AI 글 접어 두기 켜기·끄기', 'fold', ''], ['돌아보기', 'growth', ''], ['테마 변경', 'theme', ''], ...(desktop ? [['다른 폴더 열기', 'vaults', '']] : []), ['설정', 'settings', '⌘,']];
+const run = id => ({ new: () => createNote(), daily, template: () => showSearch('', 'template'), graph: () => { $('#editor-dialog').close(); go('graph'); graph.focus(); }, around: async () => { const note = $('#editor-dialog').open && current(); if (!note) return toast('먼저 노트를 여세요.'); $('#editor-dialog').close(); go('graph'); await graph.around(note); graph.focus(); }, growth: () => { $('#editor-dialog').close(); go('growth'); }, ...Object.fromEntries(Object.entries({ thought: () => growth.thought(), unfold: () => growth.unfold(), rewrite: () => growth.rewrite(), recall: () => growth.addRecall(), change: () => growth.change(), fold: () => growth.toggleFold(), checked: () => growth.setState('checked'), wrong: () => growth.setState('wrong'), unchecked: () => growth.setState('unchecked') }).map(([name, work]) => [name, () => $('#editor-dialog').open ? work() : toast('먼저 노트를 여세요.')])), mode: toggleMode, show: nextShow, confirm: () => $('#editor-dialog').open ? confirmHere() : toast('먼저 노트를 여세요.'), correct: correctHere, 'confirm-folder': confirmFolder, 'undo-confirm': undoConfirm, theme, vaults: showVaults, settings: () => $('#settings-dialog').showModal() })[id]?.();
 function confirmFolder() {
   if (section !== 'folder') return toast('먼저 왼쪽에서 폴더를 고르세요.');
   $('#editor-dialog').close();
@@ -385,7 +381,7 @@ listen(document, 'click', async event => {
   if (d.sort) { sort = d.sort; shown = PAGE; $$('[data-sort]').forEach(button => button.classList.toggle('selected', button === el)); render(); }
   if (d.mode) setMode(d.mode);
   if (d.kind !== undefined) { searchKind = d.kind; $$('#search-kinds button').forEach(button => button.classList.toggle('active', button === el)); search(); $('#global-search').focus(); }
-  if (d.link) await openLink(d.link);
+  if (d.link) await openLink(d.link, { how: d.how, from: store.notes.find(note => note.id === d.from) });
   if (d.heading) showLine(Number(d.heading));
   if (d.command) { $('#search-dialog').close(); await run(d.command); }
   if (d.format) format(editor, d.format);
@@ -417,7 +413,7 @@ listen('#global-search', 'keydown', event => {
   if (event.key === 'Enter') { event.preventDefault(); (event.shiftKey && $('#search-results [data-create]') || $('#search-results .selected'))?.click(); }
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); moveSelection(event.key === 'ArrowDown' ? 1 : -1); }
 });
-listen('#graph', 'keydown', event => { if (event.key === 'Enter' && event.target.dataset.note) void openNote(event.target.dataset.note); });
+listen('#note-graph', 'click', () => run('around'));
 // Physical key codes, so the shortcuts also work with the Korean layout. Capturing runs before the editor's own keys.
 document.addEventListener('keydown', event => {
   if (composing(event) && !event.metaKey && !event.ctrlKey) return;
