@@ -528,7 +528,7 @@ export class NoteStore {
   async external({ changed = [], added = [], removed = [], renamed = [], late = [], folders = null, records = [], growth = [], lostGrowth = null }) {
     for (const { from, to } of renamed) { const note = this.byPath(from); if (note) { this.place(note, to); this.on.text(note, note.content); await this.saveGrowth(note); } }
     if (renamed.length) await this.saveStars().catch(error => this.on.status('error', error));
-    for (const file of late) await this.take(file, { late: true });
+    for (const file of late) { await this.take(file, { late: true }); if (file.told) this.on.notice(file.told); }
     for (const file of changed) await this.take(file);
     const before = new Set(this.notes);
     for (const file of added) await this.take(file, { added: true });

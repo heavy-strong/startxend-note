@@ -34,7 +34,7 @@ export function findRoot(given, cwd) {
 export class Folder {
   constructor(root) {
     this.late = []; this.bases = new Map(); this.warnings = []; this.stopped = false; this.copy = null;
-    this.files = new FolderVault(root, { onChange: change => this.late.push(...change.late ?? []), onError: error => this.warnings.push(error.message) });
+    this.files = new FolderVault(root, { onChange: change => { for (const file of change.late ?? []) { this.late.push(file); if (file.told) this.warnings.push(file.told); } }, onError: error => this.warnings.push(error.message) });
     this.root = this.files.root; this.files.checkOwn();
   }
   /** `업무/회의`, `업무/회의.md` or a full path, as the name on the disk. Links are refused, wherever they lead. */
