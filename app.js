@@ -378,7 +378,18 @@ async function showVaults() {
   $('#vault-close').hidden = !ready; if (!$('#vault-dialog').open) $('#vault-dialog').showModal();
 }
 /** A reload gives every part of the page a clean start on the new folder. */
-async function switchVault(work) { await attempt(async () => { if (ready) { await commitTitle(); await store.leave({ kept: true }); } const result = await work(); if (!result) return; if (result.target) sessionStorage.setItem('folio-notice', `노트 ${result.notes}개를 새 폴더로 옮겼습니다. ${result.cleaned ? `글자가 깨진 노트 ${result.cleaned}개는 그 글자만 �로 바꾸거나 뺐습니다. ` : ''}기존 파일은 백업으로 그대로 두었습니다.`); sessionStorage.removeItem('folio-ui'); location.reload(); }); }
+let leaving = false, left = false;
+async function switchVault(work) {
+  if (leaving) return; leaving = true;
+  await attempt(async () => {
+    if (ready) { await commitTitle(); await store.leave({ kept: true }); }
+    const result = await work(); if (!result) return;
+    if (ready) { await bridge.settle?.(); await store.leave({ kept: true }); } // What came in at the last moment.
+    if (result.target) sessionStorage.setItem('folio-notice', `노트 ${result.notes}개를 새 폴더로 옮겼습니다. ${result.cleaned ? `글자가 깨진 노트 ${result.cleaned}개는 그 글자만 �로 바꾸거나 뺐습니다. ` : ''}기존 파일은 백업으로 그대로 두었습니다.`);
+    left = true; location.reload();
+  });
+  leaving = left;
+}
 async function importFiles(files) {
   let count = 0;
   for (const file of files) {

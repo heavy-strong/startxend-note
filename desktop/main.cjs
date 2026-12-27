@@ -116,6 +116,7 @@ else {
     let opening = Promise.resolve(); // Two pages after another, when somebody switches quickly: each folder is closed before the next one opens.
     handle('folio:open', () => { const run = opening.then(openVault); opening = run.catch(() => {}); return run; });
     // The page leaves this folder: what other programs wrote last is reported while the page can still take it in.
+    handle('folio:settle', async () => { await vault?.close(); });
     async function openVault() {
       await vault?.close();
       const contents = window.webContents;

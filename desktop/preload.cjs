@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('folioDesktop', {
   use: root => ipcRenderer.invoke('folio:use', root),
   convert: () => ipcRenderer.invoke('folio:convert'),
   open: () => ipcRenderer.invoke('folio:open'),
+  settle: () => ipcRenderer.invoke('folio:settle'),
   fetch: path => ipcRenderer.invoke('folio:fetch', path),
   save: (path, text, baseHash, record) => ipcRenderer.invoke('folio:save', path, text, baseHash, record),
   saveRecord: (path, record) => ipcRenderer.invoke('folio:saveRecord', path, record),
