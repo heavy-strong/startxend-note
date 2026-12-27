@@ -182,6 +182,12 @@ test('처음 연 폴더에서 아직 받지 못한 human 노트도 받은 뒤 �
   const root = tempFolder(t), cloud = iCloud(t), human = '---\nauthorship: human\n---\n내가 쓴 글\n', a = put(root, '가.md', human), b = put(root, '나.md', human + '둘\n'); cloud.evict(a, 'hang'); cloud.evict(b, 'hang'); { const first = await open(t, root, cloud); await first.vault.close(); }
   cloud.mode(a); cloud.remote(b, human + '남이 더한 글\n'); const { store, note } = await open(t, root, cloud); assert.ok(await until(() => !store.away().length)); assert.ok(store.isClaimed(note('가'))); assert.ok(!store.isClaimed(note('나')));
 });
+test('처음 본 노트의 목록이 늦게 와도, 그사이 같은 이름으로 생긴 다른 글은 human으로 보지 않는다', async t => {
+  const root = tempFolder(t), cloud = iCloud(t), human = '---\nauthorship: human\n---\n내가 쓴 글\n', made = '---\nauthorship: human\n---\n에이전트가 새로 만든 글\n'; for (const name of ['그대로', '새로 만듦', '바꿔 씀']) put(root, name + '.md', human); { const first = await open(t, root, cloud); await first.vault.close(); }
+  const list = path.join(root, '.folio/first-seen.json'); cloud.evict(list, 'empty'); const { store, note, vault } = await open(t, root, cloud); await sleep(1200); assert.ok(!store.isClaimed(note('그대로')));
+  fs.writeFileSync(path.join(root, '바꿔 씀.md'), made); fs.unlinkSync(path.join(root, '새로 만듦.md')); assert.ok(await until(() => !note('새로 만듦'))); put(root, '새로 만듦.md', made); assert.ok(await until(() => note('새로 만듦')?.content === made && note('바꿔 씀').content === made));
+  cloud.mode(list); await vault.want(list, { first: true }); assert.ok(await until(() => store.isClaimed(note('그대로')))); for (const name of ['새로 만듦', '바꿔 씀']) assert.ok(!store.isClaimed(note(name)), name);
+});
 test('Obsidian 플러그인: 여기에 없는 노트의 기록이 출처 모름으로 바뀌지 않는다', async t => {
   const root = tempFolder(t), cloud = iCloud(t), text = 'AI 글\n', previous = process.env.FOLIO_CLOUD_TEST; process.env.FOLIO_CLOUD_TEST = cloud.tools; t.after(() => { if (previous === undefined) delete process.env.FOLIO_CLOUD_TEST; else process.env.FOLIO_CLOUD_TEST = previous; });
   put(root, '.folio/opened', ''); const names = ['둘 다 없음', '기록만 없음', '글만 없음']; for (const name of names) { const file = put(root, name + '.md', text), record = put(root, `.folio/authorship/${name}.json`, recordOf(text)); if (name !== '기록만 없음') cloud.evict(file, 'hang'); if (name !== '글만 없음') cloud.evict(record, 'slow'); }

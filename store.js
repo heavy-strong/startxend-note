@@ -671,7 +671,7 @@ export class NoteStore {
     if (away.length) { const notes = []; for (const { path, reason } of away) { const note = this.byPath(path); if (note?.away) { note.away = 'failed'; note.reason = reason; notes.push(note); } } this.on.away(notes); }
     for (const item of trash) { const note = this.notes.find(note => note.deleted && note.id === item.id); if (note) this.forget(note); this.add(item, { deleted: true }); }
     if (starred) { const keys = new Set(starred.map(pathKey)); let more = false; for (const note of this.notes) if (!note.deleted) { if (keys.has(pathKey(note.path))) note.star = true; else more ||= note.star; } if (more) await this.saveStars(); }
-    for (const path of first) { const note = this.byPath(path), record = note && this.record(note); if (!record || record.stored || record.marks !== record.savedMarks) continue; Object.assign(record, { first: true, marks: null, savedMarks: null }); this.on.marks(note); }
+    for (const { path, hash } of first) { const note = this.byPath(path), record = note && this.record(note); if (!record || record.hash !== hash || this.isDirty(note) || record.stored || record.marks !== record.savedMarks) continue; Object.assign(record, { first: true, marks: null, savedMarks: null }); this.on.marks(note); }
     for (const { from, to } of renamed) { const note = this.byPath(from); if (note) { this.place(note, to); this.on.text(note, note.content); await this.saveGrowth(note); } }
     if (renamed.length) await this.saveStars().catch(error => this.on.status('error', error));
     for (const file of late) { await this.take(file, { late: true }); if (file.told) this.on.notice(file.told); }

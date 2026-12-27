@@ -179,7 +179,7 @@ export class FolderVault {
     if (this.isNew()) try { const waiting = Object.fromEntries(notes.filter(note => note.away).map(note => [note.path, this.sizeAndDate(note.path)])); this.writeJson(this.inside('.folio/first-seen.json'), { version: 1, hashes: [...new Set(human.map(([, hash]) => hash))].sort(), ...(Object.keys(waiting).length && { waiting }) }); } finally { this.markOpened(); }
     else if (!this.ownStat(path.join(this.own, 'opened'))) this.markOpened();
     if (!human.length) return;
-    const file = this.inside('.folio/first-seen.json'); let list; try { list = this.readJson(file, { strict: true })?.value; } catch (error) { if (!isAwayError(error)) throw error; for (const [note, hash] of human) this.claims.set(note.path, hash); return; }
+    const file = this.inside('.folio/first-seen.json'); let list; try { list = this.readJson(file, { strict: true })?.value; } catch (error) { if (!isAwayError(error)) throw error; for (const [note, hash] of human) this.claims.set(note.path, { hash, file: note.hash }); return; }
     if (list?.version !== 1 || !Array.isArray(list.hashes)) return;
     const hashes = new Set(list.hashes), late = human.filter(([note, hash]) => !hashes.has(hash) && this.isSameDate(list.waiting?.[note.path], this.sizeAndDate(note.path)));
     if (late.length) { for (const [note, hash] of late) { hashes.add(hash); delete list.waiting[note.path]; } this.writeJson(file, { ...list, hashes: [...hashes].sort() }); }
@@ -371,7 +371,8 @@ export class FolderVault {
     else if (rel.startsWith('.folio/growth/')) { this.pendingGrowth = true; this.schedule(); }
     else if (rel.startsWith('.folio/trash/')) this.onChange({ trash: this.listTrash([path.basename(rel).replace(/\.[^.]+$/, '')]) });
     else if (rel === '.folio/state.json') this.onChange({ starred: this.readState().starred });
-    else if (rel === '.folio/first-seen.json') { const hashes = this.firstSeen(), first = [...this.claims].filter(([, hash]) => hashes.has(hash)).map(([name]) => name); this.claims.clear(); if (first.length) this.onChange({ first }); }
+    else if (rel === '.folio/first-seen.json') { const hashes = this.firstSeen(), first = [...this.claims].filter(([name, { hash, file }]) => hashes.has(hash) && this.known.get(name)?.hash === file).map(([path, { file }]) => ({ path, hash: file })); this.claims.clear(); // Not for another text that has the name now.
+      if (first.length) this.onChange({ first }); }
   }
   /** A note whose text is not here. It has a name and dates, and never an empty text to be taken for its own. */
   notHere(rel, stat) { return { path: rel, title: titleOf(rel), folder: folderOf(rel), text: '', hash: '', created: madeAt(stat), updated: stat.mtimeMs, format: '', readonly: WAITING, away: 'fetching' }; }
