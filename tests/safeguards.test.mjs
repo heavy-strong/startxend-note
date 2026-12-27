@@ -127,6 +127,12 @@ test('a late text that replaces everything does not take the place of what was j
   const late = Buffer.from('늦게 쓴 완전히 다른 글입니다'); fs.ftruncateSync(fd); fs.writeSync(fd, late, 0, late.length, 0); fs.closeSync(fd); assert.ok(await until(() => allText(root).includes('늦게 쓴'), 4000)); await store.flush();
   assert.equal(get(root, '가.md'), '안에서 다시 씀'); assert.ok(allText(root).includes(String(late))); assert.equal(notices.length, 1);
 });
+for (const [late, copies] of [['내 줄 1m 1n', 0], ['내 줄 1m 1k', 1]]) test(`a late text ${copies ? 'with a letter that the note does not have gets a copy' : 'that the note already has gets no copy'}`, async t => {
+  const root = tempFolder(t); put(root, '가.md', '처음\n'); const { store, note, notices } = await openStore(t, root);
+  for (const text of ['내 줄 1m\n', '내 줄 1m 1n 2a\n']) { store.edit(note('가'), text); await store.flush(); }
+  await store.enqueue(() => store.absorb(note('가'), { text: late + '\n' }, { late: true })); await store.flush();
+  assert.equal(get(root, '가.md'), '내 줄 1m 1n 2a\n'); assert.equal(store.notes.length, 1 + copies); assert.equal(notices.length, copies); assert.ok(!copies || allText(root).includes(late));
+});
 test('N5: text written late into a replaced file is kept in the history even if no copy can be made', async t => {
   const root = tempFolder(t); put(root, '가.md', body); const { store, note, bridge } = await openStore(t, root); store.retry = 60_000; const fd = fs.openSync(path.join(root, '가.md'), 'r+'); store.edit(note('가'), '안에서 다시 씀'); await store.flush();
   bridge.create = async () => { throw new Error('disk full'); }; const late = Buffer.from('늦게 쓴 완전히 다른 글입니다'); fs.ftruncateSync(fd); fs.writeSync(fd, late, 0, late.length, 0); fs.closeSync(fd); await sleep(2000); assert.equal(store.missed.length, 1);

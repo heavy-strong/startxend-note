@@ -286,6 +286,20 @@ test('이전 파일에 쓴 옛 글이 늦게 도착해도 그 뒤에 쓴 새 글
   const { root, file, a, count, keep } = await pair(t, null); fs.writeFileSync([...a.files.late.keys()][0], '첫 줄 옛 입력\n\n끝\n'); fs.writeFileSync(file, '첫 줄 새 입력\n\n끝\n'); await keep();
   for (const text of ['첫 줄 새 입력\n', '> 에이전트 글 3번\n']) assert.equal(count(text), 1, text); const copies = files(root).filter(name => name.includes('충돌')); assert.equal(copies.length, 1); assert.ok(get(root, copies[0]).includes('첫 줄 옛 입력'));
 });
+// base, note, text written late, and whether that text needs a note of its own.
+for (const [name, base, now, late, copy] of [
+  ['한 줄을 이어 쓰는 동안 그 앞의 내용이 늦게 오면', '내 줄 1m', '내 줄 1m 1n 2a', '내 줄 1m 1n', false],
+  ['한 글자라도 노트에 없으면', '내 줄 1m', '내 줄 1m 1n 2a', '내 줄 1m 1k', true],
+  ['바뀐 여러 줄이 순서대로 다 있으면', '첫 줄 1m\n\n둘째 줄 1m\n\n끝', '첫 줄 1m 1n 2a\n\n둘째 줄 1m 1n 2a\n새 줄입니다 더\n\n끝', '첫 줄 1m 1n\n\n둘째 줄 1m 1n\n새 줄입니다\n\n끝', false],
+  ['바뀐 여러 줄 가운데 하나가 없으면', '첫 줄 1m\n\n둘째 줄 1m\n\n끝', '첫 줄 1m 1n 2a\n\n둘째 줄 1m 3c\n\n끝', '첫 줄 1m 1n\n\n둘째 줄 1m 1n\n\n끝', true],
+  ['바뀐 여러 줄의 순서가 다르면', '하나 1m\n\n끝', '둘이라는 줄\n하나 1m 1n 2a\n\n끝', '하나 1m 1n\n둘이라는 줄\n\n끝', true],
+  ['같은 글이 노트의 다른 자리에 전부터 있었으면', '할 일 하나\n\n할 일 하나 끝냄', '할 일 하나 미룸\n\n할 일 하나 끝냄', '할 일 하나 끝냄\n\n할 일 하나 끝냄', true],
+  ['짧은 줄이 다른 줄의 앞부분과 우연히 같으면', '값 4', '값 50', '값 5', true],
+  ['늦은 글이 줄을 줄이기만 했으면', '내 줄 1m 1n', '내 줄 1m 1n 2a', '내 줄 1m', false],
+]) test(`${name} 충돌 노트를 ${copy ? '만든다' : '만들지 않는다'}`, async t => {
+  const root = folder(t, { '가.md': now + '\n' }), f = new Folder(root), result = await f.takeLate('가.md', base + '\n', { text: late + '\n' }); await f.close();
+  const copies = files(root).filter(name => name.includes('충돌')); assert.equal(copies.length, copy ? 1 : 0); assert.equal(f.warnings.length, copy ? 1 : 0); assert.ok(result.same); assert.equal(get(root, '가.md'), now + '\n'); if (copy) assert.ok(get(root, copies[0]).includes(late));
+});
 test('덮어쓰인 노트에 늦은 글을 합쳐도 빠진 에이전트 글을 다시 넣는다', async t => {
   const { file, a, count, keep } = await pair(t, null); fs.writeFileSync([...a.files.late.keys()][0], '첫 줄\n\n끝 늦은 입력\n'); await sleep(0); fs.writeFileSync(file, '첫 줄 새 입력\n\n끝\n'); await until(() => a.late.length || !a.files.late.size); await keep();
   for (const text of ['첫 줄 새 입력\n', '끝 늦은 입력\n', '> 에이전트 글 3번\n']) assert.equal(count(text), 1, text);

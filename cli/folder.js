@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { absorbed, declared, follow, fromRecord, newId, overlay, toRecord } from '../authorship/core.js';
 import { FolderVault, textHash } from '../desktop/folder-vault.mjs';
 import { claimsHuman } from '../notes.js';
-import { merge3 } from '../shared/merge.js';
+import { alreadyIn, merge3 } from '../shared/merge.js';
 import { invalidTitle, isHidden, pathKey, safeName } from '../shared/names.js';
 import { judge, put, Refused, withoutLater } from './text.js';
 
@@ -218,7 +218,7 @@ export class Folder {
   /** Written into the replaced file, so its writer had not seen our text. `base` is what that file had: the note may have newer text by now. */
   async takeLate(rel, base, file) {
     let copy = ''; const result = await this.commit(rel, note => {
-      const { text, conflict } = merge3(base, note.text, file.text); if (conflict) { copy = file.text; return null; }
+      const { text, conflict } = merge3(base, note.text, file.text); if (conflict) { if (!alreadyIn(base, note.text, file.text)) copy = file.text; return null; }
       return text === note.text ? null : { text, marks: overlay(follow(note.marks, note.text, text), declared(text, { property: false })) };
     });
     if (copy) {
