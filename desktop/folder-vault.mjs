@@ -518,18 +518,21 @@ export class FolderVault {
   }
   /**
    * Is this exactly a version from the history? Then somebody put it back on purpose, however
-   * much it looks like the text before our last save.
+   * much it looks like the text before our last save. A version kept after the file came to its place
+   * does not count: a command that is about to write has just copied it, and nobody went back.
    */
-  inHistory(bytes) {
+  inHistory(bytes, stat) {
+    // Some disks (HFS+, exFAT, FAT) do not date a file that takes the place of another one. There every version counts.
+    const placed = stat.ctimeMs !== stat.mtimeMs && stat.ctimeMs % 1000 ? stat.ctimeMs : Infinity;
     if (!this.versions) {
       this.versions = [];
       const walk = dir => { for (const entry of fs.readdirSync(dir, { withFileTypes: true })) { const file = path.join(dir, entry.name); if (entry.isDirectory()) walk(file); else if (entry.isFile() && /\.md$/i.test(entry.name)) this.versions.push({ file, size: fs.statSync(file).size }); } };
       try { if (this.ownStat(this.own) && this.ownStat(path.join(this.own, 'history'))) walk(path.join(this.own, 'history')); } catch (error) { this.onError(error); }
     }
-    return this.versions.some(({ file, size }) => { if (size !== bytes.length) return false; try { return fs.readFileSync(file).equals(bytes); } catch { return false; } });
+    return this.versions.some(({ file, size }) => { if (size !== bytes.length) return false; try { return fs.statSync(file).mtimeMs <= placed && fs.readFileSync(file).equals(bytes); } catch { return false; } });
   }
   /** A version somebody else wrote, ready to be reported. */
-  outside(rel, file, { bytes, stat }) { return this.remember(rel, { ...file, earlier: Boolean(bytes?.length) && this.inHistory(bytes) }, stat); }
+  outside(rel, file, { bytes, stat }) { return this.remember(rel, { ...file, earlier: Boolean(bytes?.length) && this.inHistory(bytes, stat) }, stat); }
   /** Move a note to Folio's trash, unless it changed since the caller read it. `known` is the caller's record of it. */
   trash(rel, baseHash, known = null) {
     if (this.hasDraft(rel)) throw new Error(UNSAVED);
