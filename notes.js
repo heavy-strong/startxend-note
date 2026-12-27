@@ -1,9 +1,8 @@
-// Everything Folio derives from note text: links, tags, properties, search and renames.
+// What Folio derives from note text: tags, properties, headings and search. Links are in links.js.
 // Pure functions, so they are tested without a browser.
 export const norm = text => text.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
 const unquote = text => text.trim().replace(/^(["'])(.*)\1$/, '$2');
 const TAG = /(^|[\s(])#([\p{L}\p{N}_/-]*[\p{L}_/-][\p{L}\p{N}_/-]*)/gu;
-const LINK = /(!?)\[\[([^\[\]|\n]+)(\|[^\[\]\n]*)?\]\]/g;
 
 /** Does the note say `authorship: human`? Only a hint: the word stays when others add text. */
 export const claimsHuman = text => /^---/.test(text) && /authorship/i.test(text) && String(frontmatter(text).props.find(([key]) => key.toLowerCase() === 'authorship')?.[1] ?? '').toLowerCase() === 'human';
@@ -77,7 +76,7 @@ export function info(note) {
   const known = cache.get(note);
   if (known && known.content === note.content && known.title === note.title && known.own === note.tags) return known;
   let result; try { result = parse(note); } catch (error) { // One odd note must not take the search, the links or the graph of all others away. Its text stays out of the log.
-    console.error('읽지 못한 노트', note.path, error.name); result = { content: note.content, title: note.title, own: note.tags, front: { props: [], length: 0, lines: 0 }, links: [], headings: [], tags: [], tagKeys: [], aliases: [], text: note.content, lowerText: note.content.toLowerCase(), lowerTitle: norm(note.title) };
+    console.error('읽지 못한 노트', note.path, error.name); result = { content: note.content, title: note.title, own: note.tags, front: { props: [], length: 0, lines: 0 }, headings: [], tags: [], tagKeys: [], aliases: [], text: note.content, lowerText: note.content.toLowerCase(), lowerTitle: norm(note.title) };
   }
   cache.set(note, result);
   return result;
@@ -86,7 +85,6 @@ function parse(note) {
   const { content } = note;
   const front = frontmatter(content);
   const masked = blank(content.slice(0, front.length)) + maskCode(content.slice(front.length));
-  const links = [...masked.matchAll(LINK)].map(m => ({ target: m[2].trim(), raw: m[2], start: m.index + m[1].length + 2, embed: Boolean(m[1]) }));
   const headings = [];
   masked.split('\n').forEach((line, index) => { const m = line.match(/^ {0,3}(#{1,6})[ \t]+([^ \t].*)$/s); if (m) headings.push({ line: index, level: m[1].length, text: headingText(m[2]) }); });
   const property = names => front.props.filter(([key]) => names.includes(key.toLowerCase())).flatMap(([, value]) => Array.isArray(value) ? value : value.split(/[,\s]+/)).filter(Boolean);
@@ -97,7 +95,7 @@ function parse(note) {
   }
   const aliases = front.props.filter(([key]) => ['aliases', 'alias'].includes(key.toLowerCase())).flatMap(([, value]) => value).filter(Boolean);
   const text = content.slice(front.length).normalize('NFC');
-  return { content, title: note.title, own: note.tags, front, links, headings, tags: [...tags.values()], tagKeys: [...tags.keys()], aliases, text, lowerText: text.toLowerCase(), lowerTitle: norm(note.title) };
+  return { content, title: note.title, own: note.tags, front, headings, tags: [...tags.values()], tagKeys: [...tags.keys()], aliases, text, lowerText: text.toLowerCase(), lowerTitle: norm(note.title) };
 }
 export const hasTag = (note, tag) => { const key = norm(tag); return info(note).tagKeys.some(t => t === key || t.startsWith(key + '/')); };
 export const inFolder = (note, folder) => note.folder === folder || note.folder.startsWith(folder + '/');
@@ -109,57 +107,7 @@ export function buildIndex(notes) {
   for (const note of notes) { const i = info(note); add(titles, i.lowerTitle, note); for (const alias of i.aliases) add(aliases, norm(alias), note); }
   return { titles, aliases };
 }
-const splitTarget = (target, index) => {
-  if (index.titles.has(norm(target))) return { path: target, heading: '' }; // Titles such as "C# 메모"
-  const at = target.indexOf('#');
-  return at < 0 ? { path: target, heading: '' } : { path: target.slice(0, at), heading: target.slice(at + 1).split('#').at(-1).trim() };
-};
-export function resolve(index, target, from) {
-  const { path, heading } = splitTarget(target, index);
-  if (!path.trim()) return { note: from ?? null, heading, title: '' };
-  const clean = norm(path).replace(/\.md$/, '');
-  let found = index.titles.get(clean), folder = '';
-  let title = path.trim().replace(/\.md$/i, '');
-  if (!found && clean.includes('/')) {
-    const at = clean.lastIndexOf('/');
-    folder = clean.slice(0, at).replace(/^\/+/, '');
-    title = title.slice(title.lastIndexOf('/') + 1);
-    found = index.titles.get(clean.slice(at + 1).trim())?.filter(note => ('/' + norm(note.folder)).endsWith('/' + folder));
-  }
-  const byAlias = !found?.length;
-  if (byAlias) found = index.aliases.get(clean) ?? [];
-  // Same title in several folders: prefer the folder of the linking note, then the shallowest.
-  const rank = note => (from && note.folder === from.folder ? 0 : 1 + note.folder.split('/').length);
-  const note = found.reduce((best, item) => (!best || rank(item) < rank(best) ? item : best), null);
-  return { note, heading, title, byAlias: byAlias && Boolean(note) };
-}
-
 export const linkable = title => Boolean(title.trim()) && !/[\[\]|#^]/.test(title);
-/**
- * New contents for notes whose links pointed at `note` while it was called `oldTitle`.
- * Headings, display names and folder prefixes are kept.
- */
-export function renameLinks(notes, note, oldTitle) {
-  const before = { ...note, title: oldTitle };
-  return retarget([...notes.filter(item => item !== note), before], new Map([[before, { title: note.title }]])).map(change => change.note === before ? { ...change, note } : change);
-}
-/** The same for many notes at once. `notes` still have their old names; `moved` maps a note to `{ title, folder }`. */
-export function retarget(notes, moved) {
-  const index = buildIndex(notes), changed = [];
-  for (const item of notes) {
-    let content = item.content;
-    for (const link of [...info(item).links].reverse()) {
-      const hit = resolve(index, link.target, item), to = moved.get(hit.note);
-      if (!to || hit.byAlias || !hit.title) continue;
-      const { path } = splitTarget(link.raw, index);
-      let prefix = index.titles.has(norm(path)) ? '' : path.slice(0, path.lastIndexOf('/') + 1);
-      if (prefix && to.folder !== undefined && to.folder !== hit.note.folder) prefix = to.folder && to.folder + '/';
-      content = content.slice(0, link.start) + prefix + to.title.trim() + content.slice(link.start + path.length);
-    }
-    if (content !== item.content) changed.push({ note: item, content });
-  }
-  return changed;
-}
 
 const subsequence = (query, text) => { let at = 0; for (const char of query) { at = text.indexOf(char, at) + 1; if (!at) return false; } return true; };
 /** Every word must match. Titles rank above body text, then the most recently edited note wins. */

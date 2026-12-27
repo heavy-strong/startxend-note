@@ -7,7 +7,7 @@ import { confirmation, correction, describe, describeText, each, editedSentences
 
 /**
  * Where text came from when the app itself inserted it: `{ kind, runs?, origins? }`.
- * external, template, format, link, task, rename, property. `runs` describe one inserted text exactly.
+ * external, template, format, link, task, property. `runs` describe one inserted text exactly.
  */
 export const origin = Annotation.define();
 /**
@@ -174,7 +174,7 @@ function insertedRuns(tr, runs, from, to, text, index, count) {
   if (own) {
     if (own.kind === 'changed') return compared();
     if (own.runs) return lengthOf(own.runs) === length ? own.runs : unknown;
-    if (own.kind === 'link' || own.kind === 'rename') return fill(length, markAt(runs, to > from ? from : Math.max(0, from - 1)) ?? UNKNOWN);
+    if (own.kind === 'link') return fill(length, markAt(runs, to > from ? from : Math.max(0, from - 1)) ?? UNKNOWN);
     if (own.kind === 'format' || own.kind === 'task') return around(part => fill(part.length, isStructure(part) ? MINE : UNKNOWN));
     return around(part => fill(part.length, UNKNOWN));
   }

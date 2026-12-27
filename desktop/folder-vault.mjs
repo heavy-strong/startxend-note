@@ -28,6 +28,7 @@ const DRAFT_LIFE = 5000; // docs/drafts.md
 const UNSAVED = '다른 앱에 저장하지 않은 글이 있는 노트입니다. 잠시 후 다시 시도해 주세요.';
 const OWN_TEMP = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(\.old)?$/;
 const gone = error => ['ENOENT', 'ENOTDIR'].includes(error.code);
+const madeAt = stat => Math.min(stat.birthtimeMs || stat.mtimeMs, stat.mtimeMs);
 const localDay = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 
 /**
@@ -284,7 +285,7 @@ export class FolderVault {
     const decoded = bytes && decodeFile(bytes);
     return {
       path: rel, title: titleOf(rel), folder: folderOf(rel), text: decoded?.text ?? '', hash: bytes ? hashOf(bytes) : FolderVault.stamp(stat),
-      created: Math.min(stat.birthtimeMs || stat.mtimeMs, stat.mtimeMs), updated: stat.mtimeMs,
+      created: madeAt(stat), updated: stat.mtimeMs,
       // Byte order mark and line ending, for the case that the file has to be written again.
       format: decoded ? (decoded.raw.startsWith('\ufeff') ? '\ufeff' : '') + (decoded.raw.match(/\r\n?/)?.[0] ?? '') : '',
       readonly: decoded ? '' : bytes ? 'UTF-8이 아닌 파일이라 내용을 표시하거나 바꾸지 않습니다.' : '20MB가 넘는 파일이라 열지 않습니다.',
@@ -308,6 +309,19 @@ export class FolderVault {
     await walk(this.root, '');
     return { files: files.sort(), folders: folders.sort() };
   }
+  /** Paths of everything that is not a note: pictures, PDF, tables. Asked for only when a note with links to files moves. `skipped`: a folder could not be read. */
+  async others() {
+    const found = []; let skipped = false;
+    const walk = async (dir, prefix) => {
+      let entries;
+      try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch (error) { if (!prefix) throw error; skipped ||= !gone(error); return; }
+      await Promise.all(entries.map(async entry => {
+        if (entry.name.startsWith('.')) return;
+        if (entry.isDirectory()) await walk(path.join(dir, entry.name), prefix + entry.name + '/'); else if (entry.isFile() && !/\.md$/i.test(entry.name)) found.push(prefix + entry.name);
+      }));
+    };
+    await walk(this.root, ''); return { files: found.sort(), skipped };
+  }
   async open() {
     this.checkOwn();
     this.cleanTemp();
@@ -323,7 +337,7 @@ export class FolderVault {
     // macOS drops events for a short time after a watcher starts, so look once more.
     this.settling = setTimeout(() => { if (!this.closed) void this.refresh(); }, 1000);
     if (this.pending.size || this.rescan) this.schedule();
-    return { root: this.root, name: path.basename(this.root), notes, folders, starred: this.readState().starred, trash: this.listTrash(), lostGrowth };
+    return { root: this.root, name: path.basename(this.root), notes, folders, starred: this.readState().starred, trash: this.listTrash(), lostGrowth, links: this.readJson(path.join(this.own, 'links.json'))?.value };
   }
   async readNotes(files) {
     const notes = [];
@@ -362,7 +376,7 @@ export class FolderVault {
     const old = temp + '.old';
     try {
       fs.copyFileSync(full, temp); // Brings along permissions and Finder tags.
-      this.fill(temp, bytes, current.stat.birthtime);
+      this.fill(temp, bytes, current.stat.birthtimeMs / 1000); // A `Date` would round it, and by it a note is known again.
       const check = this.readSettled(full, before.hash);
       if (!check) return { missing: true };
       if (!check.bytes?.equals(current.bytes)) return { conflict: true, file: this.outside(rel, this.describe(rel, check.bytes, check.stat), check) };
@@ -370,9 +384,12 @@ export class FolderVault {
       fs.renameSync(temp, full);
     } finally { fs.rmSync(temp, { force: true }); }
     this.watchLateWrite(rel, old, before.hash);
-    const stat = fs.statSync(full);
+    const stat = fs.statSync(full), created = madeAt(stat), here = path => pathKey(path) === pathKey(rel);
+    // Not every disk keeps the creation date. The list has to know the note by the new one then.
+    const goals = this.links?.flatMap(item => item.changes.map(({ goal }) => goal)).filter(goal => goal.created !== created && here(goal.path)) ?? []; for (const goal of goals) goal.created = created;
+    if (goals.length || this.links?.some(item => here(item.path))) this.linked(this.links.filter(item => !here(item.path)));
     const saved = this.remember(rel, { hash: hashOf(bytes) }, stat);
-    return { ...saved, updated: stat.mtimeMs, ...(record && this.saveRecord(rel, record)) };
+    return { ...saved, created, updated: stat.mtimeMs, ...(record && this.saveRecord(rel, record)) };
   }
   /** Write and sync a temporary file, keeping the creation date that other apps sort by. */
   fill(temp, bytes, created, modified = new Date()) {
@@ -429,8 +446,8 @@ export class FolderVault {
     if (isHidden(folder)) throw new Error('점으로 시작하는 폴더는 만들 수 없습니다.');
     fs.mkdirSync(this.inside(folder), { recursive: true });
   }
-  /** Rename or move. Fails instead of replacing another note. */
-  move(rel, folder, title = null) {
+  /** Rename or move. Fails instead of replacing another note. `links`: see `linked`. */
+  move(rel, folder, title = null, links = null) {
     const from = this.file(rel);
     title ??= path.basename(rel).replace(/\.md$/i, ''); // Keep the exact stored name.
     const target = (folder ? folder + '/' : '') + title + '.md';
@@ -438,6 +455,7 @@ export class FolderVault {
     if (target === rel) return { path: rel };
     if (this.hasDraft(rel)) throw new Error(UNSAVED);
     if (folder) this.mkdir(folder);
+    if (links) this.linked(links);
     // On most disks a name that differs only in case or Unicode form is this very file. On others it can be another note.
     const there = fs.lstatSync(to, { bigint: true, throwIfNoEntry: false }), here = there && fs.lstatSync(from, { bigint: true, throwIfNoEntry: false });
     if (here && there.ino === here.ino && there.dev === here.dev && pathKey(target) === pathKey(rel)) fs.renameSync(from, to);
@@ -450,6 +468,9 @@ export class FolderVault {
     this.recordWork(() => this.moveGrowth(rel, target));
     return { path: target, ...this.recordWork(() => this.moveRecord(rel, target)) };
   }
+
+  /** Links that follow a rename and are not in their files yet. In `.folio/links.json`, so that they can still be written if the app is stopped. `save` takes its note off the list. */
+  linked(list) { this.links = list; const file = path.join(this.own, 'links.json'); this.recordWork(() => { if (list.length) this.writeJson(file, list); else fs.rmSync(file, { force: true }); }); }
 
   // ── History, trash, stars ────────────────────────────────────────────────
   /** The version before the first change of each day. */
