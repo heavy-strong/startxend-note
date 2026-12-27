@@ -87,9 +87,9 @@ else {
     });
     const handle = (name, work) => ipcMain.handle(name, async (event, ...args) => {
       if (!trusted(event)) throw new Error('Unauthorized');
-      try { return await work(...args); }
+      // What could not be saved now only exists in the page's journal, which Chromium writes lazily.
+      try { const result = await work(...args); if (result?.recordFailed) event.sender.session.flushStorageData(); return result; }
       catch (error) {
-        // Text that could not be saved now only exists in the page's journal, which Chromium writes lazily.
         event.sender.session.flushStorageData();
         throw error;
       }

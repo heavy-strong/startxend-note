@@ -26,6 +26,10 @@ test('저장하지 못한 생각 기록이 있으면 닫기 전에 알리고, �
   await next.store.leave(); assert.deepEqual(onDisk(app.root, '가.json'), [app.one.id]); assert.deepEqual(app.journal.list, []); await close(next);
   const third = await openStore(t, app.root, { journal: app.journal }); assert.deepEqual(third.notices, []); assert.equal(third.store.growthOf(third.note('가')).length, 1);
 });
+test('임시 보관은 파일에 쓰기 전에 하고, 쓰고 나면 비운다', async t => {
+  const root = tempFolder(t), journal = memory(), one = entry('recall', {}); put(root, '가.md', QUOTE); const app = await openStore(t, root, { journal }), save = app.bridge.saveGrowth, seen = []; app.bridge.saveGrowth = (...args) => { seen.push(journal.list.flatMap(item => item.growth.entries.map(({ id }) => id))); return save(...args); };
+  await app.store.addGrowth(app.note('가'), [one]); assert.deepEqual(seen, [[one.id]]); assert.deepEqual(journal.list, []);
+});
 test('자리가 다시 나면 닫을 때 저장하고, 임시 보관도 비운다', async t => {
   const app = await stuck(t); assert.equal(app.journal.list.length, 1); app.refuse.on = false; await app.store.leave(); assert.deepEqual(onDisk(app.root, '가.json'), [app.one.id]); assert.deepEqual(app.journal.list, []);
 });

@@ -198,18 +198,20 @@ export class NoteStore {
     if (!record.stored && marks.runs.some(([, mark]) => kindOf(mark) === 'a')) { record.savedMarks = null; this.schedule(); }
     return this.enqueue(() => this.saveGrowth(note));
   }
-  async saveGrowth(note) {
+  /** The journal comes first, as with text: the desktop app puts it on the disk when the file cannot be written. */
+  async saveGrowth(note, { journal = true } = {}) {
     const record = this.record(note); if (!record?.growthDirty || note.deleted) return;
+    if (journal) this.writeJournal();
     const sent = record.growth; let result; try { result = await this.bridge.saveGrowth(note.path, sent); } catch (error) { result = { recordFailed: error.message }; }
     if (result.missing) return; // Renamed or deleted elsewhere; a report follows.
     if (result.recordFailed) {
-      this.growthError = result.recordFailed; this.writeJournal();
+      this.growthError = result.recordFailed;
       const told = this.growthKept ? 'kept' : 'lost'; if (this.growthTold !== told && this.growthTold !== 'lost') { this.growthTold = told; this.on.notice(`생각 기록을 저장하지 못했습니다. 노트 내용은 그대로이며, ${this.growthKept ? '기록은 임시로 보관하고 저장될 때까지 다시 시도합니다.' : '저장될 때까지 다시 시도합니다. 임시 보관도 하지 못했으니 저장될 때까지 창을 닫지 마세요.'} ${this.growthError}`); }
       this.growthTimer ??= setTimeout(() => { this.growthTimer = null; void this.enqueue(() => this.saveAllGrowth()); }, this.recordRetry); this.growthTimer.unref?.(); return;
     }
     this.growthTold = null; record.growth = mergeGrowth(result.growth, record.growth); // With the same time the print in the file counts; `refreshGrowth` sees if it is an old one.
     record.growthDirty = !holds(result.growth, record.growth); // Something may have changed meanwhile.
-    if (this.growthJournaled) this.settleJournal();
+    if (journal) this.settleJournal();
   }
   /** Notes with entries that are not in their file yet. */
   growthWaiting() { return this.notes.filter(note => !note.deleted && this.record(note).growthDirty && this.record(note).growth); }
@@ -227,7 +229,7 @@ export class NoteStore {
     }
     if (left.length !== this.kept.length) { this.kept = left; this.writeJournal(); } return count;
   }
-  async saveAllGrowth() { for (const note of [...this.notes]) await this.saveGrowth(note); }
+  async saveAllGrowth() { if (!this.growthWaiting().length) return; this.writeJournal(); for (const note of [...this.notes]) await this.saveGrowth(note, { journal: false }); this.settleJournal(); }
   /** The text by which a file finds its note again has to be the present one. */
   refreshGrowth() { for (const note of this.notes) { const record = this.record(note); if (record.growth && !note.deleted && !note.readonly && record.growth.seen?.print !== quickHash(note.content)) { record.growth = mergeGrowth(record.growth, this.growthValue(note)); record.growthDirty = true; } } if (this.notes.some(note => this.record(note).growthDirty)) void this.enqueue(() => this.saveAllGrowth()); }
   belongs(note, growth) { return belongs(growth, note.content, this.marksOf(note).origins); }
@@ -396,7 +398,7 @@ export class NoteStore {
     let growth = this.growthWaiting().map(note => ({ path: note.path, growth: this.record(note).growth })); const waiting = growth.length;
     let count = records.length; const write = () => { try { this.journal?.write(this.root, [...texts, ...growth, ...records.slice(0, count)]); return true; } catch { return false; } };
     this.unprotected = false; while (!write()) { if (!count && !growth.length) { this.unprotected = true; break; } if (count) count = count >> 1; else growth = []; }
-    this.growthKept = !this.unprotected && growth.length === waiting; this.growthJournaled = growth.length > 0;
+    this.growthKept = !this.unprotected && growth.length === waiting;
     this.recordsKept = !this.unprotected && count === records.length; this.tellRecords();
   }
   /** Said once, and once more if it gets worse. */
@@ -407,7 +409,7 @@ export class NoteStore {
     this.on.notice(`출처 기록을 저장하지 못했습니다. 노트 내용은 저장되며, ${this.recordsKept ? '기록은 임시로 보관하고 저장될 때까지 다시 시도합니다.' : '저장될 때까지 다시 시도합니다. 임시 보관소가 모자라 일부 기록은 보관하지 못했습니다. 기록이 저장되기 전에 앱을 닫으면 그 부분은 출처 모름이 됩니다.'}`);
   }
   /** All text is on disk, except entries that could not be brought back at the start. Records may still wait. */
-  settleJournal() { if (this.kept.length || this.growthWaiting().length || this.notes.some(note => this.marksDirty(note) || this.isDirty(note))) this.writeJournal(); else { this.growthJournaled = false; this.journal?.clear(this.root); } }
+  settleJournal() { if (this.kept.length || this.growthWaiting().length || this.notes.some(note => this.marksDirty(note) || this.isDirty(note))) this.writeJournal(); else this.journal?.clear(this.root); }
   async saveNote(note) {
     const record = this.record(note);
     for (let attempt = 0; attempt < 20; attempt++) {
