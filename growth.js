@@ -220,9 +220,18 @@ export function monthly(all, month) {
 export const belongs = (value, text, origins) => (/\S/.test(text) && value.seen?.print === quickHash(text)) || value.entries.some(item => Object.hasOwn(origins ?? {}, item.id));
 /** Has a file with the same name become another note? Only if no 12 letters in a row are left, and there was enough to tell. */
 export function isOther(old, now) {
-  const [a, b] = [old, now].map(text => text.slice(frontmatter(text).length).replace(/\s/g, '')), size = 12; if (a.length < 2 * size || !b) return false;
-  const known = new Set(); for (let i = 0; i + size <= a.length; i++) known.add(a.slice(i, i + size)); for (let i = 0; i + size <= b.length; i++) if (known.has(b.slice(i, i + size))) return false; return true;
+  const [a, b] = [old, now].map(bare); return a.length >= 2 * RUN && Boolean(b) && !shares(a, b);
 }
+/** The words alone: ticking a list or making a line a heading makes no other note. */
+const RUN = 12, bare = text => text.slice(frontmatter(text).length).replace(/[-*+#\s]/g, '').replace(/\[[xX]?\]/g, '');
+/** Do both have the same `RUN` letters in a row, or is all of a shorter one in the other? A few letters say nothing. */
+function shares(a, b) {
+  const size = Math.min(RUN, a.length), known = new Set(); if (size < 5) return false;
+  for (let i = 0; i + size <= a.length; i++) known.add(a.slice(i, i + size)); for (let i = 0; i + size <= b.length; i++) if (known.has(b.slice(i, i + size))) return true; return false;
+}
+/** Some of the text that entries are about, from all over a long one: without it nobody could tell later whether a note with that name still is the one. */
+export const aboutOf = text => { const all = bare(text); return all.length <= 4000 ? all : Array.from({ length: 64 }, (_, i) => all.substr(Math.floor(i * (all.length - 60) / 63), 60)).join(''); };
+export const isAbout = (about, text) => typeof about === 'string' && shares(about, bare(text));
 /** Can these entries be of a note that has the same name? */
 export function mayBelong(value, text, origins) {
   if (belongs(value, text, origins)) return true;

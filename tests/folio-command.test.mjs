@@ -378,3 +378,36 @@ test('바꾼 글보다 사람의 수정이 이겨서 새 글이 노트에 없으
   record(root, '나', text, [[8, 'me'], [text.length - 9, 'ai', 'x1'], [1, 'me']], { x1: { kind: 'ai', tool: 'codex' } }); const second = write(root, ['replace', '나', '--passage', passage], '회의에서 인원을 정한다.'); assert.ok(await until(() => get(root, '나.md').includes('인원을')));
   const written = get(root, '나.md'); assert.match(written, /^---\n/); fs.writeFileSync(path.join(root, '나.md'), written.replace('인원을', '예산을 꼭')); assert.equal((await second).code, 8);
 });
+// Two commands, one right after the other, and Folio saves in between: the second one has kept the text of the first as 추가 전, but has not written yet.
+const commandAdds = (command, rel, text) => command.commit(rel, note => { const who = command.who({ agent: 'claude' }); return addText(note, append(note, text, null, who), who); }, { version: '추가 전' });
+test('다음 명령이 방금 보관한 지금 글을 Folio가 읽어도 되돌린 것으로 보지 않는다', async t => {
+  const root = folder(t, { '회의.md': '# 회의\n\n내 줄\n\n끝 줄\n' }), { store, vault, note, notices } = await openStore(t, root), command = new Folder(root); t.after(() => command.close()); vault.ready = false; // No report from the watcher comes first.
+  store.edit(note('회의'), note('회의').content.replace('내 줄', '내 줄 하나')); await store.flush();
+  await commandAdds(command, '회의.md', '첫째 점검'); await sleep(20); store.edit(note('회의'), note('회의').content.replace('하나', '하나 둘'));
+  command.files.keepVersion('회의.md', command.load('회의.md').hash, '추가 전', 20); await store.flush(); await commandAdds(command, '회의.md', '둘째 점검');
+  const text = get(root, '회의.md'); for (const part of ['내 줄 하나 둘\n', '첫째 점검', '둘째 점검']) assert.equal(text.split(part).length, 2, part);
+  assert.deepEqual(files(root), ['회의.md']); assert.deepEqual(notices, []);
+});
+for (const [how, back] of [['복사하면', (from, to) => fs.copyFileSync(from, to)], ['바꿔 놓으면', (from, to) => { fs.copyFileSync(from, to + '.x'); fs.utimesSync(to + '.x', 1e9, 1e9); fs.renameSync(to + '.x', to); }]]) test(`Folio가 본 적 없는 버전을 이력에서 ${how}, 다음 명령이 그 글을 다시 보관해도 되돌린 것이다`, async t => {
+  const root = folder(t, { '회의.md': '# 회의\n\n내 줄\n\n끝 줄\n' }), { store, vault, note, notices } = await openStore(t, root), command = new Folder(root); t.after(() => command.close()); vault.ready = false;
+  await commandAdds(command, '회의.md', '첫째 점검'); const kept = (await commandAdds(command, '회의.md', '둘째 점검')).kept, old = get(root, kept); await store.external({ changed: [vault.read('회의.md')] });
+  const mine = note('회의').content.replace('내 줄', '내 줄 하나'); store.edit(note('회의'), mine); await store.flush(); await sleep(20);
+  back(path.join(root, kept), path.join(root, '회의.md')); await sleep(20); command.files.keepVersion('회의.md', command.load('회의.md').hash, '추가 전', 20);
+  await store.external({ changed: [vault.outside('회의.md', vault.describe('회의.md', ...Object.values(vault.readBytes(path.join(root, '회의.md')))), vault.readBytes(path.join(root, '회의.md')))] }); await store.flush();
+  assert.equal(note('회의').content, old); assert.match(notices.join(), /이전 내용으로 되돌렸습니다/); const copy = files(root).find(name => name.includes('충돌')); assert.equal(get(root, copy), mine);
+});
+for (const next of [false, true]) test(`Folio가 본 적 없는 옛 버전을 이력에서 옮겨 와서 방금 쓴 줄이 빠지면, 그 글을 따로 남긴다: 다음 명령 ${next ? '있음' : '없음'}`, async t => {
+  const old = '# 회의\n\n' + '같은 문단입니다. '.repeat(20) + '\n\n끝 줄\n', mine = old.replace('\n\n끝', '\n\n방금 쓴 줄\n\n끝'), root = folder(t, { '회의.md': '짧은 글\n' }), { store, vault, note, notices } = await openStore(t, root), command = new Folder(root); t.after(() => command.close()); vault.ready = false;
+  const kept = path.join(root, '.folio/history/2026-01-01/회의.md'), file = path.join(root, '회의.md'); fs.mkdirSync(path.dirname(kept), { recursive: true }); fs.writeFileSync(kept, old); await sleep(20); store.edit(note('회의'), mine); await store.flush(); await sleep(20); fs.renameSync(kept, file); await sleep(20);
+  if (next) command.files.keepVersion('회의.md', command.load('회의.md').hash, '추가 전', 20); const found = vault.readBytes(file); await store.external({ changed: [vault.outside('회의.md', vault.describe('회의.md', found.bytes, found.stat), found)] }); await store.flush();
+  assert.equal(note('회의').content, old); assert.match(notices.join(), /되돌리기 전 내용을/); assert.deepEqual(files(root).filter(name => name.includes('충돌')).map(name => get(root, name)), [mine]);
+});
+test('다른 앱에서 방금 쓴 줄을 지우는 것은 되돌리기가 아니다', async t => {
+  const old = '# 회의\n\n' + '같은 문단입니다. '.repeat(20) + '\n\n끝 줄\n', root = folder(t, { '회의.md': '짧은 글\n' }), { store, note, notices } = await openStore(t, root); store.edit(note('회의'), old.replace('\n\n끝', '\n\n방금 쓴 줄\n\n끝')); await store.flush(); await sleep(20);
+  fs.writeFileSync(path.join(root, '회의.md'), old); assert.ok(await until(() => note('회의').content === old)); await store.flush(); assert.deepEqual(files(root), ['회의.md']); assert.deepEqual(notices, []);
+});
+for (const [name, change, copies] of [['줄 끝 공백만', text => text.replace(/ +$/gm, ''), 0], ['빈 줄만', text => text.replace('\n\n끝', '\n끝'), 0], ['공백과 글이 함께', text => text.replace(/ +$/gm, '').replace('방금 ', ''), 1]]) test(`수정 시각을 옛것으로 돌리는 도구 때문에 ${name} 빠지면 충돌 노트는 ${copies}개다`, async t => {
+  const mine = '# 회의\n\n' + '같은 문단입니다. '.repeat(20) + '\n\n방금 쓴 줄  \n\n끝 줄\n', root = folder(t, { '회의.md': '짧은 글\n' }), { store, vault, note, notices } = await openStore(t, root), file = path.join(root, '회의.md'); vault.ready = false;
+  store.edit(note('회의'), mine); await store.flush(); fs.writeFileSync(file, change(mine)); fs.utimesSync(file, 1.7e9, 1.7e9); const found = vault.readBytes(file); await store.external({ changed: [vault.outside('회의.md', vault.describe('회의.md', found.bytes, found.stat), found)] }); await store.flush();
+  assert.equal(note('회의').content, change(mine)); assert.equal(files(root).length, 1 + copies); assert.equal(notices.length, copies);
+});

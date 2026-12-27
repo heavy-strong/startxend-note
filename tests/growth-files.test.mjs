@@ -4,7 +4,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import test from 'node:test';
 import { entry } from '../growth.js';
-import { mergeGrowth } from '../shared/growth.js';
+import { mergeGrowth, quickHash } from '../shared/growth.js';
 import { webBridge } from '../web-bridge.js';
 import { NoteStore } from '../store.js';
 import { openStore, sleep, tempFolder, until } from './helpers.mjs';
@@ -120,4 +120,17 @@ test('a renamed note is found again when Folio added a property to it with the l
   await store.addGrowth(note('가'), [one]); store.edit(note('가'), old + added, { runs: [[old.length, 'm'], [added.length, 'a:x']], origins: { x: { kind: 'ai', how: 'paste', text: added.trim() } } }); await store.flush(); await vault.close();
   assert.match(fs.readFileSync(path.join(root, '가.md'), 'utf8'), /^authorship: mixed$/m); fs.renameSync(path.join(root, '가.md'), path.join(root, '나.md'));
   const next = await openStore(t, root); assert.deepEqual(next.store.growthOf(next.note('나')), [one]);
+});
+for (const [name, time] of [['글자', '내일'], ['영문', 'zzz'], ['숫자', 9999999999999], ['객체', {}], ['표시할 수 있는 마지막 해', '9999-12-31T23:59:59.999Z'], ['앞선 해', '2090-01-01T00:00:00.000Z'], ['없음', null]]) test(`기록 파일의 시각이 깨졌거나 앞서 있어도 지금 본문을 가리킨다: ${name}`, async t => {
+  const root = folder(t, { '가.md': QUOTE }), first = await openStore(t, root), one = entry('recall', {}); await first.store.addGrowth(first.note('가'), [one]); await first.store.flush(); await first.vault.close();
+  const file = path.join(root, '.folio/growth/가.json'); fs.writeFileSync(file, JSON.stringify({ ...read(root, '가.json'), seen: { ...read(root, '가.json').seen, time } }));
+  for (const more of [' 더.', ' 또.']) { const app = await openStore(t, root); app.store.edit(app.note('가'), app.note('가').content + more); await app.store.flush(); await app.vault.close(); assert.equal(read(root, '가.json').seen.print, quickHash(fs.readFileSync(path.join(root, '가.md'), 'utf8'))); }
+  fs.renameSync(path.join(root, '가.md'), path.join(root, '나.md')); const next = await openStore(t, root); assert.deepEqual(next.store.growthOf(next.note('나')), [one]);
+});
+test('시각이 앞선 파일에 두 앱이 같은 시각을 적어도 나중 본문을 가리킨다', async t => {
+  const root = folder(t, { '가.md': QUOTE }), first = await openStore(t, root), one = entry('recall', {}), two = entry('recall', {}); await first.store.addGrowth(first.note('가'), [one]); await first.vault.close();
+  const kept = read(root, '가.json'); kept.seen.time = '2090-01-01T00:00:00.000Z'; fs.writeFileSync(path.join(root, '.folio/growth/가.json'), JSON.stringify(kept));
+  const a = await openStore(t, root), b = await openStore(t, root); a.vault.ready = b.vault.ready = false; // Neither hears of the other in time.
+  await a.store.addGrowth(a.note('가'), [two]); b.store.edit(b.note('가'), QUOTE + ' 비.'); await b.store.flush(); assert.equal(read(root, '가.json').seen.print, quickHash(QUOTE + ' 비.')); await a.vault.close(); await b.vault.close();
+  fs.renameSync(path.join(root, '가.md'), path.join(root, '나.md')); const next = await openStore(t, root); assert.deepEqual(ids({ entries: next.store.growthOf(next.note('나')) }), [one.id, two.id].sort());
 });

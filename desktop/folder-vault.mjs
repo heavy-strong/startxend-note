@@ -1,4 +1,4 @@
-import fs from './fs.mjs'; // `copyFileSync` of Node.js can wait for ever.
+import fs, { copyToReplace } from './fs.mjs'; // `copyFileSync` of Node.js can wait for ever.
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { claimsHuman } from '../notes.js';
@@ -8,7 +8,7 @@ import { isHidden, pathKey, safeName, titleOf, folderOf, uniqueName } from '../s
 
 const HISTORY_DAYS = 14;
 const MAX_NOTE = 20 * 1024 * 1024;
-const LATE_WRITE_MS = 1500;
+const LATE_WRITE_MS = 1500, LATE_QUIET_MS = 100, LATE_TRIES = 10; // Then its writer had a second more to come to an end.
 const EMPTY = createHash('sha256').digest('hex');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const hashOf = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -24,6 +24,10 @@ function moveNew(from, to) {
     fs.renameSync(from, to);
   }
 }
+/** A new file, complete or not there at all: on a full disk an empty one would stay behind and look like a copy. */
+function writeWhole(file, bytes) {
+  try { fs.writeFileSync(file, bytes, { flag: 'wx', mode: 0o600 }); } catch (error) { if (error.code !== 'EEXIST') fs.rmSync(file, { force: true }); throw error; }
+}
 /**
  * A new file `<start><four hex digits><end>`. A number that is taken, also by another program at this
  * moment, is never written over: the next free one is used, and a long one if all of them are taken.
@@ -32,7 +36,7 @@ function writeNumbered(start, end, bytes) {
   const first = parseInt(randomUUID().slice(0, 4), 16);
   for (let i = 0; ; i++) {
     const file = start + (i < 0x10000 ? ((first + i) % 0x10000).toString(16).padStart(4, '0') : randomUUID()) + end;
-    try { fs.writeFileSync(file, bytes, { flag: 'wx', mode: 0o600 }); return file; } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    try { writeWhole(file, bytes); return file; } catch (error) { if (error.code !== 'EEXIST') throw error; }
   }
 }
 const DRAFT_LIFE = 5000; // docs/drafts.md
@@ -292,6 +296,17 @@ export class FolderVault {
     for (let i = 0; i < 4 && found?.stat.size === 0 && expected !== EMPTY; i++) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40); found = this.readBytes(full); }
     return found;
   }
+  /**
+   * The same, read to its end. Shorter than its size: once, because it is just being written; again and again, because it
+   * cannot be read, as iCloud has done. A part of a text is no version of it, and what was not read must not be replaced.
+   */
+  readWhole(full, expected) {
+    for (let i = 1; ; i++) {
+      const found = this.readSettled(full, expected); if (!(found?.bytes?.length < found?.stat.size)) return found;
+      if (i === 5) throw Object.assign(new Error('파일의 내용을 끝까지 읽지 못해서 저장하지 않았습니다.'), { code: 'EBUSY' });
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
   describe(rel, bytes, stat) {
     const decoded = bytes && decodeFile(bytes);
     return {
@@ -374,7 +389,7 @@ export class FolderVault {
   save(rel, text, baseHash, record = null) {
     const full = this.file(rel);
     if (this.hasDraft(rel)) return { busy: true };
-    const current = this.readSettled(full, baseHash);
+    const current = this.readWhole(full, baseHash);
     if (!current) return { missing: true };
     const before = this.describe(rel, current.bytes, current.stat);
     if (before.hash !== baseHash) return { conflict: true, file: this.outside(rel, before, current) };
@@ -386,13 +401,13 @@ export class FolderVault {
     const temp = path.join(this.ownFolder('tmp'), randomUUID());
     const old = temp + '.old';
     try {
-      fs.copyFileSync(full, temp); // Brings along permissions and Finder tags.
+      const tagged = copyToReplace(full, temp); // Permissions come along in any case.
       this.fill(temp, bytes, current.stat.birthtimeMs / 1000); // A `Date` would round it, and by it a note is known again.
-      const check = this.readSettled(full, before.hash);
+      const check = this.readWhole(full, before.hash);
       if (!check) return { missing: true };
       if (!check.bytes?.equals(current.bytes)) return { conflict: true, file: this.outside(rel, this.describe(rel, check.bytes, check.stat), check) };
       try { fs.linkSync(full, old); } catch (error) { if (!noLinks(error)) throw error; }
-      fs.renameSync(temp, full);
+      fs.renameSync(temp, full); if (!tagged) this.onError(new Error(`${rel}: Finder 태그를 새 파일로 옮기지 못했습니다.`));
     } finally { fs.rmSync(temp, { force: true }); }
     this.watchLateWrite(rel, old, before.hash);
     const stat = fs.statSync(full), created = madeAt(stat), here = path => pathKey(path) === pathKey(rel);
@@ -415,22 +430,34 @@ export class FolderVault {
    * longer in the folder. Keep a link to it for a moment and report text that arrives there.
    */
   watchLateWrite(rel, old, hash) {
-    const finish = () => {
-      clearTimeout(this.late.get(old)?.timer); this.late.delete(old);
+    let tries = LATE_TRIES;
+    /** `last`: the folder is being closed, so there is no later. */
+    const finish = (last = true) => {
+      clearTimeout(this.late.get(old)?.timer);
       try {
-        const found = this.readBytes(old);
-        if (found?.bytes?.length && hashOf(found.bytes) !== hash) {
-          // This text is in no note yet, so it stays in the history even if merging it fails.
+        let found, failed = '';
+        try { found = last ? this.readSettled(old, hash) : this.readBytes(old); } catch (error) { found = { bytes: null, stat: fs.statSync(old) }; failed = error.message; }
+        if (found?.bytes && found.bytes.length < found.stat.size) { found.bytes = null; failed = '파일의 크기보다 적게 읽혔습니다.'; }
+        const isLate = found && (found.bytes ? found.bytes.length && hashOf(found.bytes) !== hash : true); // What cannot be read is not known to be the old text.
+        const quiet = !found || (!failed && FolderVault.stamp(fs.statSync(old)) === FolderVault.stamp(found.stat) && (last || (found.stat.size && !(isLate && Math.abs(Date.now() - found.stat.mtimeMs) < LATE_QUIET_MS))));
+        if (!quiet && !last && tries-- > 0) { this.late.set(old, { finish, timer: setTimeout(finish, LATE_QUIET_MS, false) }); return; } // Its writer is not done.
+        this.late.delete(old);
+        if (isLate) {
+          // This text is in no note yet, so it stays in the history even if merging it fails. The file itself goes there:
+          // that needs no space, and it also has what its writer adds from now on.
+          // What is no text is never reported as one: merged, it would take the text out of the note.
+          const file = this.describe(rel, found.bytes, found.stat); if (failed) file.readonly = failed; else if (!file.readonly && !file.text) file.readonly = '내용이 없습니다.'; else if (file.text.includes('\0')) file.readonly = '글이 아닌 내용(NUL)이 들어 있습니다.';
+          const name = `늦은 쓰기 ${path.basename(old, '.old')}.md`; let told = '', place = '';
           try {
-            const kept = path.join(this.ownFolder('history', localDay()), `늦은 쓰기 ${path.basename(old, '.old')}.md`);
-            fs.copyFileSync(old, kept, fs.constants.COPYFILE_EXCL); this.versions?.push({ file: kept, size: found.bytes.length });
-          } catch (error) { this.onError(error); }
-          this.onChange({ late: [{ ...this.describe(rel, found.bytes, found.stat), base: hash }] }); // `base`: what its writer had started from.
-        }
-        fs.rmSync(old, { force: true });
-      } catch (error) { this.onError(error); }
+            const kept = path.join(this.ownFolder('history', localDay()), name); fs.renameSync(old, kept); place = path.relative(this.root, kept); this.versions?.push({ file: kept, size: found.stat.size });
+            if (file.readonly) told = `다른 앱이 “${titleOf(rel)}” 노트의 이전 파일에 읽을 수 없는 내용을 썼습니다. 노트에 합치지 않고 ${place} 파일에 보관했습니다. ${file.readonly}`;
+            else if (!quiet) told = `다른 앱이 “${titleOf(rel)}” 노트의 이전 파일에 계속 쓰고 있어서 마지막에 쓴 글은 노트에 없을 수 있습니다. 전체 내용은 ${place} 파일에 있습니다.`;
+          } catch (error) { this.onError(error); told = `다른 앱이 “${titleOf(rel)}” 노트에 늦게 쓴 글을 .folio/history에 보관하지 못했습니다. ${file.readonly ? `읽을 수 없는 내용이라 노트에 합치지 않았습니다. ${path.relative(this.root, old)} 파일은 다음에 폴더를 열 때 지워질 수 있습니다.` : '그 글이 노트나 충돌 노트에 있는지 확인해 주세요.'} ${error.message}`; }
+          this.onChange({ late: [{ ...file, base: hash, place, ...(told && { told }) }] }); // `base`: what its writer had started from. `place`: where it is kept.
+        } else fs.rmSync(old, { force: true });
+      } catch (error) { this.late.delete(old); this.onError(error); }
     };
-    this.late.set(old, { finish, timer: setTimeout(finish, LATE_WRITE_MS) });
+    this.late.set(old, { finish, timer: setTimeout(finish, LATE_WRITE_MS, false) });
   }
   /** Add a note without ever replacing an existing file. With `exact`, a taken name is an error (`EEXIST`). */
   create(folder, title, text, { created, updated, record, format = '', exact = false } = {}) {
@@ -490,7 +517,7 @@ export class FolderVault {
       const target = path.join(this.own, 'history', localDay(), rel);
       if (fs.existsSync(target)) return;
       this.ownFolder('history', localDay(), ...folderOf(rel).split('/').filter(Boolean));
-      fs.writeFileSync(target, bytes, { flag: 'wx', mode: 0o600 });
+      writeWhole(target, bytes);
       this.versions?.push({ file: target, size: bytes.length });
       this.recordWork(() => { const record = this.recordFile(rel); if (fs.existsSync(record)) fs.copyFileSync(record, this.recordFile(rel, path.join('history', localDay()))); });
       if (this.prunedOn === localDay()) return;
@@ -518,18 +545,21 @@ export class FolderVault {
   }
   /**
    * Is this exactly a version from the history? Then somebody put it back on purpose, however
-   * much it looks like the text before our last save.
+   * much it looks like the text before our last save. A version kept after the file came to its place
+   * does not count: a command that is about to write has just copied it, and nobody went back.
    */
-  inHistory(bytes) {
+  inHistory(bytes, stat) {
+    // Some disks (HFS+, exFAT, FAT) do not date a file that takes the place of another one. There every version counts.
+    const placed = stat.ctimeMs !== stat.mtimeMs && stat.ctimeMs % 1000 ? stat.ctimeMs : Infinity;
     if (!this.versions) {
       this.versions = [];
       const walk = dir => { for (const entry of fs.readdirSync(dir, { withFileTypes: true })) { const file = path.join(dir, entry.name); if (entry.isDirectory()) walk(file); else if (entry.isFile() && /\.md$/i.test(entry.name)) this.versions.push({ file, size: fs.statSync(file).size }); } };
       try { if (this.ownStat(this.own) && this.ownStat(path.join(this.own, 'history'))) walk(path.join(this.own, 'history')); } catch (error) { this.onError(error); }
     }
-    return this.versions.some(({ file, size }) => { if (size !== bytes.length) return false; try { return fs.readFileSync(file).equals(bytes); } catch { return false; } });
+    return this.versions.some(({ file, size }) => { if (size !== bytes.length) return false; try { return fs.statSync(file).mtimeMs <= placed && fs.readFileSync(file).equals(bytes); } catch { return false; } });
   }
   /** A version somebody else wrote, ready to be reported. */
-  outside(rel, file, { bytes, stat }) { return this.remember(rel, { ...file, earlier: Boolean(bytes?.length) && this.inHistory(bytes) }, stat); }
+  outside(rel, file, { bytes, stat }) { return this.remember(rel, { ...file, earlier: Boolean(bytes?.length) && this.inHistory(bytes, stat) }, stat); }
   /** Move a note to Folio's trash, unless it changed since the caller read it. `known` is the caller's record of it. */
   trash(rel, baseHash, known = null) {
     if (this.hasDraft(rel)) throw new Error(UNSAVED);
