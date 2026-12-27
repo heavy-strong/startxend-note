@@ -395,6 +395,8 @@ export class FolderVault {
       const check = this.readSettled(full, before.hash);
       if (!check) return { missing: true };
       if (!check.bytes?.equals(current.bytes)) return { conflict: true, file: this.outside(rel, this.describe(rel, check.bytes, check.stat), check) };
+      // iCloud has returned nothing for a file with a size. What was not read must not be replaced.
+      if (check.bytes.length < check.stat.size) throw Object.assign(new Error('파일의 내용을 끝까지 읽지 못해서 저장하지 않았습니다.'), { code: 'EBUSY' });
       try { fs.linkSync(full, old); } catch (error) { if (!noLinks(error)) throw error; }
       fs.renameSync(temp, full);
     } finally { fs.rmSync(temp, { force: true }); }
