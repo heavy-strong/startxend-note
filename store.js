@@ -2,7 +2,7 @@
 // text that did not come from us is merged, never overwritten.
 import { absorbed, adopt, confirmation, declared, fill, follow, fromRecord, hasClaim, kindOf, lengthOf, overlay, paint, propertyChange, splice, toRecord, UNKNOWN } from './authorship/core.js';
 import { alreadyIn, changesBetween, distance, merge3 } from './shared/merge.js';
-import { holds, mergeGrowth, quickHash, readGrowth } from './shared/growth.js';
+import { holds, mergeGrowth, quickHash, readGrowth, seenAt } from './shared/growth.js';
 import { invalidTitle, pathKey } from './shared/names.js';
 import { belongs, isOther, mayBelong } from './growth.js';
 import { applied, carried, fileIndex, leadsTo, linksOf, pending, pointsToFiles, retarget, stillRight, undone, fits } from './links.js';
@@ -184,7 +184,7 @@ export class NoteStore {
   growthOf(note) { return this.record(note)?.growth?.entries ?? []; }
   /** What is seen now is newer than what was known, even within one millisecond or when a clock was ahead. Else the old print stays, and the entries go to whatever takes the name. */
   growthValue(note, entries = []) {
-    const known = Date.parse(this.record(note).growth?.seen?.time ?? ''), time = Math.max(this.now(), known < 8e15 ? known + 1 : 0);
+    const time = Math.max(this.now(), seenAt(this.record(note).growth) + 1);
     return { version: 1, seen: { time: new Date(time).toISOString(), print: quickHash(note.content) }, entries };
   }
   /** Entries are kept here at once and written soon; other apps' entries are merged by the file layer. */
@@ -203,7 +203,8 @@ export class NoteStore {
       if (!this.growthTold) this.on.notice('생각 기록을 저장하지 못했습니다. 노트 내용은 그대로이며, 저장될 때까지 다시 시도합니다. ' + result.recordFailed); this.growthTold = true;
       this.growthTimer ??= setTimeout(() => { this.growthTimer = null; void this.enqueue(() => this.saveAllGrowth()); }, this.recordRetry); this.growthTimer.unref?.(); return;
     }
-    this.growthTold = false; record.growth = mergeGrowth(record.growth, result.growth); record.growthDirty = !holds(result.growth, record.growth); // Something may have changed meanwhile.
+    this.growthTold = false; record.growth = mergeGrowth(result.growth, record.growth); // With the same time the print in the file counts; `refreshGrowth` sees if it is an old one.
+    record.growthDirty = !holds(result.growth, record.growth); // Something may have changed meanwhile.
   }
   async saveAllGrowth() { for (const note of [...this.notes]) await this.saveGrowth(note); }
   /** The text by which a file finds its note again has to be the present one. */
