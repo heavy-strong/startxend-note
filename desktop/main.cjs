@@ -113,18 +113,22 @@ else {
       use(target);
       return report;
     });
-    handle('folio:open', async () => {
+    let opening = Promise.resolve(); // Two pages after another, when somebody switches quickly: each folder is closed before the next one opens.
+    handle('folio:open', () => { const run = opening.then(openVault); opening = run.catch(() => {}); return run; });
+    // The page leaves this folder: what other programs wrote last is reported while the page can still take it in.
+    handle('folio:settle', async () => { await vault?.close(); });
+    async function openVault() {
       await vault?.close();
       const contents = window.webContents;
-      vault = new modules.FolderVault(settings.vault, {
-        onChange: change => { if (!contents.isDestroyed()) contents.send('folio:change', change); },
+      const opened = vault = new modules.FolderVault(settings.vault, {
+        onChange: change => { if (!contents.isDestroyed()) contents.send('folio:change', { ...change, root: opened.root }); },
         onError: error => console.error('Folio vault:', error),
         discard: file => shell.trashItem(file),
       });
-      return vault.open();
-    });
+      return opened.open();
+    }
     // The renderer names files relative to the open folder; FolderVault refuses anything outside it.
-    for (const method of ['save', 'saveRecord', 'saveGrowth', 'adoptGrowth', 'asideGrowth', 'create', 'move', 'linked', 'others', 'mkdir', 'trash', 'restore', 'purge', 'setStarred', 'refresh']) handle('folio:' + method, (...args) => { if (!vault) throw new Error('열린 폴더가 없습니다.'); return vault[method](...args); });
+    for (const method of ['save', 'saveRecord', 'saveGrowth', 'adoptGrowth', 'asideGrowth', 'create', 'move', 'linked', 'others', 'mkdir', 'trash', 'restore', 'purge', 'setStarred', 'refresh', 'fetch']) handle('folio:' + method, (...args) => { if (!vault) throw new Error('열린 폴더가 없습니다.'); return vault[method](...args); });
     handle('folio:show-vault', () => { if (vault) shell.openPath(vault.root); });
     ipcMain.on('folio:ready-to-close', event => { if (trusted(event)) { closeApproved = true; window.close(); } });
     ipcMain.on('folio:cancel-close', async (event, message) => {

@@ -59,7 +59,7 @@ export default class FolioAuthorship extends Plugin {
     this.registerEvent(vault.on('delete', file => { if (file instanceof TFile) void notes.guard(() => notes.removed(file.path)); }));
     this.registerEvent(vault.on('rename', (file, from) => { if (!(file instanceof TFile) || file.extension !== 'md') return; notes.renamed(from, file.path); for (const [view, path] of this.views) if (path === from) this.views.set(view, file.path); }));
     // Obsidian does not look at the file again before it writes. `write` is put back when the plugin is turned off.
-    const { write } = adapter, own = Object.hasOwn(adapter, 'write'), watched = function (path, data, ...rest) { notes.quiet(() => notes.beforeWrite(path, data)); return write.call(this, path, data, ...rest); };
+    const { write } = adapter, own = Object.hasOwn(adapter, 'write'), watched = function (path, data, ...rest) { const go = () => { notes.quiet(() => notes.beforeWrite(path, data)); return write.call(this, path, data, ...rest); }; return notes.isAway(path) ? notes.ready(path).then(go) : go(); };
     adapter.write = watched; this.register(() => { if (adapter.write !== watched) return; if (own) adapter.write = write; else delete adapter.write; });
     // The write waits in a queue. Look once more at the very last moment.
     const files = adapter.fsPromises, root = adapter.getBasePath();
@@ -179,8 +179,8 @@ export default class FolioAuthorship extends Plugin {
   }
   showShares(delay = 250) {
     clearTimeout(this.shareTimer); this.shareTimer = setTimeout(() => {
-      const note = this.currentNote(), parts = note ? percentages(shares(note.text, note.marks.runs)) : {}, list = ['m', 'a', 'q', 'u'].filter(kind => parts[kind]).map(kind => `${LABELS[kind]} ${parts[kind]}%`);
-      this.status.setText([list.join(' · ') || (note ? '아직 글이 없습니다' : ''), this.show === 'all' ? '' : `표시: ${SHOW[this.show]}`].filter(Boolean).join(' · ')); this.status.toggle(Boolean(note));
+      const note = this.currentNote(), parts = note && !note.away && !note.waiting ? percentages(shares(note.text, note.marks.runs)) : {}, list = ['m', 'a', 'q', 'u'].filter(kind => parts[kind]).map(kind => `${LABELS[kind]} ${parts[kind]}%`);
+      this.status.setText([list.join(' · ') || (note?.away || note?.waiting ? '출처 기록을 받는 중' : note ? '아직 글이 없습니다' : ''), this.show === 'all' ? '' : `표시: ${SHOW[this.show]}`].filter(Boolean).join(' · ')); this.status.toggle(Boolean(note));
     }, delay);
   }
   redraw(view) {

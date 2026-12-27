@@ -4,6 +4,7 @@ macOS 데스크톱과 브라우저에서 사용하는 한국어 개인 노트 �
 
 - [데스크톱 앱: 실행, 저장 방식, 패키징](desktop/README.md)
 - [Obsidian과 같은 폴더를 쓸 때의 동작과 주의점](docs/obsidian-coexistence.md)
+- [iCloud Drive에 있는 폴더: 받는 중인 노트](docs/icloud.md)
 - [글의 출처: 내 글, AI, 인용, 출처 모름](docs/authorship.md)
 - [내 생각 키우기: 내 생각 먼저, 내 말로 다시 쓰기, 다시 떠올리기](docs/growth.md)
 - [`folio` 명령: Claude, Codex, Cursor가 노트를 읽고 쓰는 방법](docs/folio-command.md)

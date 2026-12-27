@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { absorbed, adopt, confirmation, declared, edits, follow, fromRecord, hasClaim, overlay, paint, saysMore, toRecord } from '../../authorship/core.js';
+import { isAwayError } from '../../desktop/cloud.mjs';
 import { FolderVault, textHash } from '../../desktop/folder-vault.mjs';
 import { claimsHuman } from '../../notes.js';
 import { distance, merge3 } from '../../shared/merge.js';
@@ -16,6 +17,7 @@ const SAVED = 2500;        // Typed and taken back: after this time Obsidian has
 const DEAD = 60_000;       // A draft file of an Obsidian that was killed.
 const OWN = 6000;          // How long a version we had may still turn up in the file.
 const MISSED = 700;        // After that, an outside change that the editor does not show will not come.
+const WRITE_WAIT = 20_000; // How long Obsidian's own save waits for a file that has to come from iCloud first.
 const MOVED = 1500;        // A rename outside is reported as a new file and a deleted one.
 const sameMarks = (a, b) => a.runs === b.runs && a.origins === b.origins;
 
@@ -27,7 +29,7 @@ export class Notes {
    */
   constructor(root, on = {}, { now = Date.now, storage = null } = {}) {
     this.on = { shows: note => Boolean(note.shown), marks() {}, replace: () => false, copy: async () => {}, rewrite: async () => false, orphan() {}, notice() {}, error() {}, ...on };
-    this.files = new FolderVault(root, { onError: error => this.on.error(error) });
+    this.files = new FolderVault(root, { onError: error => this.on.error(error) }); this.files.fetched = (full, reason) => this.fetched(full, reason);
     this.now = now; this.storage = storage; this.notes = new Map(); this.id = 'obsidian-' + randomUUID().slice(0, 8);
     this.saveDelay = SAVE_DELAY; this.recordRetry = RECORD_RETRY; this.moved = MOVED; this.missed = MISSED;
     this.created = []; this.timers = new Set(); this.first = new Set(); this.closed = false; this.drafts = '';
@@ -54,13 +56,14 @@ export class Notes {
   /** The note at this path, read from the disk when it is first needed. */
   get(rel) {
     const known = this.notes.get(rel); if (known) { known.usedAt = this.now(); return known; }
-    let file = null; try { file = this.files.read(rel); } catch (error) { this.on.error(error); }
-    const text = file && !file.readonly ? file.text : '';
-    this.files.records.delete(rel); let stored = null; this.files.recordWork(() => { stored = this.files.newRecord(rel); });
+    // Neither is read when only iCloud has it: that would stop Obsidian. The editor will say what the text is.
+    let file = null, away = false; try { file = this.files.read(rel); } catch (error) { if (isAwayError(error)) away = true; else this.on.error(error); }
+    this.files.records.delete(rel); let stored = null, unread = false; this.files.recordWork(() => { try { stored = this.files.newRecord(rel); } catch (error) { unread = isAwayError(error); throw error; } });
+    const text = file && !file.readonly ? file.text : away && stored && fromRecord(stored) ? stored.text : ''; if (file) this.quiet(() => { if (!stored && claimsHuman(text)) { this.files.markFirst([file]); if (file.first) this.first.add(textHash(text)); } });
     const recorded = stored && fromRecord(stored), first = !stored && claimsHuman(text) && this.first.has(textHash(text));
     let marks = recorded ? follow(recorded, stored.text, text) : declared(text, { first });
     if (recorded && marks !== recorded) marks = overlay(marks, declared(text, { property: false }));
-    const note = { path: rel, text, marks, saved: marks, stored: Boolean(stored), disk: text, bases: [text], dirty: false, typedAt: 0, usedAt: this.now(), recent: [], taken: [], outside: [], stash: null, ahead: null, watcher: null, timer: null };
+    const note = { path: rel, text, marks, saved: marks, stored: Boolean(stored), disk: text, bases: [text], dirty: false, typedAt: 0, usedAt: this.now(), recent: [], taken: [], outside: [], stash: null, ahead: null, watcher: null, timer: null, away, waiting: unread };
     const waiting = this.waitingFor(rel, text); if (waiting) { note.marks = adopt(marks, text, waiting, text); note.saved = null; }
     this.notes.set(rel, note); if (note.saved === null) this.saveSoon(note);
     if (this.notes.size > 200) this.forgetOld();
@@ -81,10 +84,23 @@ export class Notes {
   isClaimed(note) { return hasClaim(note.text, note.marks); }
   /** An editor shows the note. It can already hold text that was typed before we were ready. */
   opened(note, text, marks) {
-    note.shown = true;
+    note.shown = true; if (note.away) this.came(note, text);
     if (text !== note.text && (text || !note.text)) this.changed(note, text);
     if (text === note.text && saysMore(marks)) this.setMarks(note, adopt(note.marks, text, marks, text));
     if (!note.stored && this.isClaimed(note)) { note.saved = null; this.saveSoon(note); }
+  }
+  /** Obsidian has read the file itself, so its text is known now. It was not there before, so nobody typed it here. */
+  came(note, text) {
+    if (!text) return; note.away = false; const first = !note.stored && claimsHuman(text) && this.first.has(textHash(text));
+    const marks = note.stored ? overlay(follow(note.marks, note.text, text), declared(text, { property: false })) : declared(text, { first });
+    Object.assign(note, { text, disk: text, bases: [text], marks, saved: marks });
+  }
+  /** One try to bring a file here is over. */
+  fetched(full, reason) { if (reason || this.closed) return; if (full.includes(`${path.sep}.folio${path.sep}authorship${path.sep}`)) this.checkRecords(); }
+  /** Before Obsidian writes: a file whose content is only in iCloud may be newer than what the editor started from. */
+  isAway(rel) { return this.notes.has(rel) && this.quiet(() => { const full = path.join(this.files.root, rel); return fs.existsSync(full) && !this.files.isHere(full); }) === true; }
+  async ready(rel) {
+    let timer; await Promise.race([this.files.fetch(rel), new Promise(done => { timer = setTimeout(done, WRITE_WAIT); })]).catch(error => this.on.error(error)); clearTimeout(timer);
   }
   /**
    * The person or a command changed the text in an editor, which knows the marks. `doc` is the same text in a
@@ -137,7 +153,7 @@ export class Notes {
   }
 
   // ── Records ──────────────────────────────────────────────────────────────
-  recordDue(note) { return !note.gone && !(note.saved && sameMarks(note.saved, note.marks)) && (note.stored || saysMore(note.marks)); }
+  recordDue(note) { return !note.gone && !note.away && !(note.saved && sameMarks(note.saved, note.marks)) && (note.stored || saysMore(note.marks)); }
   saveSoon(note, delay = this.saveDelay) { if (note.timer && delay >= this.saveDelay) return; clearTimeout(note.timer); note.timer = this.after(delay, () => { note.timer = null; this.saveRecord(note); }); }
   saveRecord(note) {
     clearTimeout(note.timer); note.timer = null;
@@ -158,6 +174,7 @@ export class Notes {
     note.timer = this.after(this.recordRetry, () => { note.timer = null; this.saveRecord(note); });
   }
   absorb(note, stored) {
+    note.waiting = false; if (note.away) { const marks = fromRecord(stored); if (marks) Object.assign(note, { text: stored.text, marks, saved: marks, stored: true }); return; }
     const found = absorbed(note.marks, note.text, stored); if (!found) return;
     note.stored = true; note.ahead = found.ahead; const changed = !sameMarks(found.marks, note.marks);
     note.marks = found.marks; note.saved = found.write ? null : found.marks;
@@ -203,7 +220,7 @@ export class Notes {
   async modified(rel) {
     const note = this.notes.get(rel); if (!note) return;
     const file = this.quiet(() => this.files.read(rel)); if (!file || file.readonly) return;
-    note.disk = file.text;
+    if (note.away) this.came(note, file.text); note.disk = file.text;
     // Nobody looks at it and nothing is unsaved: what is in the file is the note, also a version we once had.
     if (!note.dirty && file.text !== note.text && !this.on.shows(note)) { this.changed(note, file.text); return; }
     if (!this.isOurs(note, file.text)) {
@@ -319,6 +336,7 @@ export class Notes {
     for (const note of this.notes.values()) { if (this.recordDue(note)) this.quiet(() => this.saveRecord(note)); }
     this.closed = true; for (const timer of this.timers) clearTimeout(timer);
     for (const note of this.notes.values()) this.unwatch(note);
+    void this.files.close();
     this.recordWatcher?.close(); this.recordWatcher = null; this.quiet(() => this.clearDrafts());
   }
 }

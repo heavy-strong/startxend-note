@@ -73,9 +73,9 @@ test('folio 명령이 오류로 끝나도 읽을 수 없는 늦은 글이 어디
   assert.equal(code, 8, out); assert.match(JSON.parse(out).warnings.join('\n'), /읽을 수 없는 내용을 썼습니다/); assert.deepEqual(lateFiles(root).map(late => late.equals(KOREAN)), [true]);
 });
 for (const [name, part] of [['0바이트', 0], ['앞부분', Buffer.byteLength('내 글 하나\n')]]) test(`노트가 크기보다 적게 읽히면(${name}) 그 파일을 바꾸지 않는다`, t => {
-  const root = tempFolder(t), file = path.join(root, '가.md'); fs.writeFileSync(file, OURS); const { ino } = fs.statSync(file), vault = new FolderVault(root), { readFileSync } = fs; t.after(() => vault.close());
+  const root = tempFolder(t), file = path.join(root, '가.md'); fs.writeFileSync(file, OURS); const { ino } = fs.statSync(file), vault = new FolderVault(root), { hash } = vault.read('가.md'), { readFileSync } = fs; t.after(() => vault.close());
   fs.readFileSync = (name, ...rest) => { const found = readFileSync(name, ...rest); return Buffer.isBuffer(found) && fs.statSync(name).ino === ino ? found.subarray(0, part) : found; }; t.after(() => { fs.readFileSync = readFileSync; }); // As iCloud has done.
-  const { hash } = vault.read('가.md'); assert.throws(() => vault.save('가.md', '새 글\n', hash)); fs.readFileSync = readFileSync;
+  assert.throws(() => vault.read('가.md'), { code: 'EAWAY' }); assert.throws(() => vault.save('가.md', '새 글\n', hash)); fs.readFileSync = readFileSync;
   assert.equal(fs.readFileSync(file, 'utf8'), OURS); assert.equal(fs.statSync(file).ino, ino); assert.ok(!fs.existsSync(path.join(root, '.folio/tmp')) || !fs.readdirSync(path.join(root, '.folio/tmp')).length);
 });
 test('folio 명령이 쓴 직후 노트가 옮겨지면, 합치지 못한 늦은 글이 어디에 있는지 알린다', async t => {

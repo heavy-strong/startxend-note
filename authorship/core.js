@@ -205,15 +205,16 @@ const weight = (mark, origins) => { const kind = kindOf(mark), fixed = isCorrect
 /**
  * Take in marks that another writer recorded. 출처 모름 may become what they declare. AI and 인용
  * change only if the person corrected the label there, or if they were only concluded from the text; `ours.origins` knows corrections undone here.
+ * `fill`: only 출처 모름 changes at all.
  */
-export function adopt(ours, text, theirs, theirText) {
+export function adopt(ours, text, theirs, theirText, { fill = false } = {}) {
   const same = theirText === text, pieces = [];
   // Which of two equal passages is meant cannot be known, so only a unique one may become 내 글.
   const unclear = (mark, from, to) => { if (same || (kindOf(mark) !== MINE && !isClaimed(mark, theirs.origins))) return false; const part = text.slice(from, to); return text.indexOf(part) !== text.lastIndexOf(part); };
   const compare = (from, length, theirFrom) => each(theirs.runs, theirFrom, theirFrom + length, (start, end, mark) => {
     const at = from + start - theirFrom, theirWeight = weight(mark, theirs.origins);
     if (!theirWeight || (isCorrected(mark, theirs.origins) && ours.origins[originOf(mark)])) return;
-    each(ours.runs, at, at + end - start, (a, b, old) => { if (theirWeight > weight(old, ours.origins) && !unclear(mark, a, b)) pieces.push({ from: a, to: b, mark }); });
+    each(ours.runs, at, at + end - start, (a, b, old) => { if ((!fill || kindOf(old) === UNKNOWN) && theirWeight > weight(old, ours.origins) && !unclear(mark, a, b)) pieces.push({ from: a, to: b, mark }); });
   });
   if (same) compare(0, text.length, 0);
   else { let a = 0, b = 0; for (const { from, to, insert } of [...edits(theirText, text), { from: theirText.length, to: theirText.length, insert: '' }]) { compare(b, from - a, a); b += from - a + insert.length; a = to; } }

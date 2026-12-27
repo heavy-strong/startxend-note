@@ -8,7 +8,7 @@ import { decodeFile } from '../shared/filetext.js';
 import { ADDED, Folder, findRoot, REPLACED } from './folder.js';
 import { append, block, blockEnd, callout, find, inCallout, othersIn, put, Refused, shiftsProperties, swap, unclosed } from './text.js';
 
-const CODES = { failed: 1, usage: 2, 'no-folder': 3, 'not-found': 4, 'owner-text': 5, busy: 6, exists: 7, 'not-kept': 8, unreadable: 9 };
+const CODES = { failed: 1, usage: 2, 'no-folder': 3, 'not-found': 4, 'owner-text': 5, busy: 6, exists: 7, 'not-kept': 8, unreadable: 9, away: 10 };
 const NOT_MINE = 'folio가 쓰는 글은 항상 AI 글로 기록됩니다. 내 글로 쓰거나 확정하는 방법은 없습니다. 확정은 사람이 Folio나 Obsidian에서 직접 합니다.';
 const HELP = `folio: AI 에이전트가 Folio 폴더의 노트를 읽고 쓰는 명령
 
@@ -33,7 +33,8 @@ ${NOT_MINE}
 
 종료 코드: 0 성공, 1 오류, 2 잘못된 사용, 3 쓸 수 없는 폴더나 경로, 4 노트나 글을 찾지 못함,
 5 AI가 쓴 기록이 없는 글이라서 거절, 6 저장하지 않은 글이 있어 쓰지 않음, 7 같은 이름의 노트가 있음,
-8 썼지만 남지 않았거나 확인하지 못함(다시 쓰기 전에 읽어 보세요), 9 읽을 수 없는 노트나 기록
+8 썼지만 남지 않았거나 확인하지 못함(다시 쓰기 전에 읽어 보세요), 9 읽을 수 없는 노트나 기록,
+10 iCloud에서 아직 받지 못한 노트(빈 노트가 아닙니다. 읽거나 쓰지 않았으니 나중에 다시 실행하세요)
 warnings(--json이 아니면 표준 오류)가 있으면 성공이어도 사람에게 그대로 전하세요`;
 const LIMIT = 20 * 1024 * 1024, RESTING = 60_000;
 const OPTIONS = { read: ['kinds'], search: ['kind', 'limit'], status: [], create: ['agent', 'model', 'text'], append: ['agent', 'model', 'text', 'heading'], replace: ['agent', 'model', 'text', 'passage', 'propose', 'replace-owner-text'] };
@@ -86,13 +87,14 @@ const kindsLine = kinds => Object.entries(kinds).map(([kind, share]) => `${kind}
 async function search(folder, words, { kind, limit = '100' }) {
   if (kind !== undefined && !Object.values(KINDS).includes(kind)) throw usage('--kind는 me, ai, quote, unknown 중 하나입니다.');
   const most = Number(limit); if (!Number.isInteger(most) || most < 1) throw usage('--limit는 1 이상의 정수입니다.');
-  const plain = text => text.normalize('NFC').toLowerCase(), wanted = words.join(' ').split(/\s+/).filter(Boolean).map(plain), has = text => { const low = plain(text); return wanted.every(word => low.includes(word)); }, results = []; let count = 0;
+  const plain = text => text.normalize('NFC').toLowerCase(), wanted = words.join(' ').split(/\s+/).filter(Boolean).map(plain), has = text => { const low = plain(text); return wanted.every(word => low.includes(word)); }, results = []; let count = 0, away = 0;
   if (!wanted.length) throw usage('찾을 낱말이 없습니다.');
   const add = item => { if (count++ < most) results.push(item); };
   for (const file of await folder.all()) {
     if (!kind && has(file.title)) add({ path: file.path, line: 0, text: file.title });
+    if (file.away) { away++; continue; }
     const lines = file.text.split('\n'), hits = lines.flatMap((line, i) => has(line) ? [i] : []); if (!hits.length) continue;
-    let marks = null; if (kind) try { ({ marks } = folder.load(file.path)); } catch (error) { if (!(error instanceof Refused)) throw error; continue; }
+    let marks = null; if (kind) try { ({ marks } = folder.load(file.path)); } catch (error) { if (!(error instanceof Refused)) throw error; if (error.code === 'away') away++; continue; }
     const front = kind ? frontmatter(file.text).lines : 0; let at = 0, line = 0;
     for (const hit of hits) {
       for (; line < hit; line++) at += lines[line].length + 1;
@@ -100,15 +102,17 @@ async function search(folder, words, { kind, limit = '100' }) {
       add({ path: file.path, line: hit + 1, text: lines[hit] });
     }
   }
-  return { data: { results, total: count }, plain: [...results.map(item => `${item.path}:${item.line}: ${item.text}`), ...(count > results.length ? [`… 모두 ${count}개 중 ${results.length}개만 표시했습니다. --limit로 늘릴 수 있습니다.`] : [])].join('\n') + (count ? '\n' : '') };
+  if (away) folder.warnings.push(`노트 ${away}개는 iCloud에서 아직 받지 못해 내용을 찾아보지 못했습니다. 찾는 글이 거기에 있을 수 있습니다.`);
+  return { data: { results, total: count, ...(away && { away }) }, plain: [...results.map(item => `${item.path}:${item.line}: ${item.text}`), ...(count > results.length ? [`… 모두 ${count}개 중 ${results.length}개만 표시했습니다. --limit로 늘릴 수 있습니다.`] : [])].join('\n') + (count ? '\n' : '') };
 }
 function status(folder, name) {
   if (name === undefined) return { data: { folder: folder.root }, plain: `Folio 폴더: ${folder.root}\n` };
-  const rel = folder.path(name), note = folder.load(rel), kinds = kindsOf(note), unsaved = folder.files.hasDraft(rel), property = frontmatter(note.text).props.find(([key]) => key.toLowerCase() === 'authorship')?.[1] ?? null;
+  const rel = folder.path(name), full = folder.files.file(rel); if (fs.existsSync(full) && !folder.files.isHere(full)) return { data: { path: rel, away: true }, plain: `${rel}\niCloud에서 아직 받지 못한 노트입니다. folio read로 받을 수 있습니다.\n` };
+  const note = folder.load(rel), kinds = kindsOf(note), unsaved = folder.files.hasDraft(rel), property = frontmatter(note.text).props.find(([key]) => key.toLowerCase() === 'authorship')?.[1] ?? null;
   return { data: { path: rel, kinds, authorship: property, recorded: note.recorded, unsaved, updated: new Date(note.updated).toISOString() }, plain: `${rel}\n글의 종류: ${kindsLine(kinds)}\n속성 authorship: ${property ?? '없음'}\n출처 기록: ${note.recorded ? '있음' : '없음'}\n다른 앱의 저장하지 않은 글: ${unsaved ? '있음 (지금은 쓸 수 없습니다)' : '없음'}\n` };
 }
-function read(folder, name, { kinds }) {
-  const rel = folder.path(name), note = folder.load(rel), parts = partsOf(note);
+async function read(folder, name, { kinds }) {
+  const rel = folder.path(name); await folder.bring(rel); const note = folder.load(rel), parts = partsOf(note);
   const marked = () => parts.map(part => `⟦${[part.kind, part.agent, part.model, part.date].filter(Boolean).join(' ')}⟧${part.text}⟦/${part.kind}⟧`).join('');
   return { data: { path: rel, text: note.text, kinds: kindsOf(note), parts: parts.map(({ label, ...part }) => part) }, plain: kinds ? marked() : note.text };
 }
@@ -140,6 +144,7 @@ async function write(folder, command, name, values) {
     };
   }
   const adds = command !== 'replace' || values.propose;
+  if (command !== 'create') await folder.bring(rel);
   const first = command === 'create' ? await folder.add(rel, trimmed(raw) + '\n', who) : await folder.commit(rel, change, { version: adds ? ADDED : REPLACED });
   const kept = await folder.keep(rel, first, change, body, adds ? '' : passage);
   if (!kept.recorded) folder.warnings.push('노트는 저장했지만 출처 기록을 저장하지 못했습니다. 노트의 표시만 남아 있습니다. 다시 쓰지 마세요.');
@@ -155,7 +160,7 @@ try {
   if (command === 'help') result = { data: { help: HELP }, plain: HELP + '\n' };
   else {
     folder = new Folder(findRoot(values.vault, process.cwd()));
-    result = command === 'read' ? read(folder, rest[0], values) : command === 'search' ? await search(folder, rest, values) : command === 'status' ? status(folder, rest[0]) : await write(folder, command, rest[0], values);
+    result = command === 'read' ? await read(folder, rest[0], values) : command === 'search' ? await search(folder, rest, values) : command === 'status' ? status(folder, rest[0]) : await write(folder, command, rest[0], values);
     await folder.close();
   }
   const warnings = [...new Set(folder?.warnings ?? [])];

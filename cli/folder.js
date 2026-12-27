@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { absorbed, declared, follow, fromRecord, newId, overlay, toRecord } from '../authorship/core.js';
+import { isAwayError } from '../desktop/cloud.mjs';
 import { FolderVault, textHash } from '../desktop/folder-vault.mjs';
 import { claimsHuman } from '../notes.js';
 import { alreadyIn, merge3 } from '../shared/merge.js';
@@ -12,6 +13,7 @@ import { judge, put, Refused, withoutLater } from './text.js';
 const number = (name, fallback) => { const value = Number(process.env[name]); return Number.isFinite(value) && value > 0 ? value : fallback; }; // For the tests.
 const PATIENCE = number('FOLIO_WAIT_MS', 8000);   // How long another program may take to save its text.
 const SETTLE = number('FOLIO_SETTLE_MS', 3000);   // Obsidian saves up to 2 s after the first letter, and may not look at the file again.
+const FETCH = number('FOLIO_FETCH_MS', 60_000);   // How long a note may take to come from iCloud. The first ones have taken up to 48 s.
 const LOCK_LIFE = 60_000, REPAIRS = 5, EMPTY_WAIT = 2500, VERSIONS = 20;
 const LOOKS = 10, TORN = 10; // How often a note is read again when it changes in the middle: at once, and after a pause.
 const RECORD_WAIT = 300; // An app writes the record right after the text.
@@ -34,7 +36,7 @@ export function findRoot(given, cwd) {
 export class Folder {
   constructor(root) {
     this.late = []; this.bases = new Map(); this.warnings = []; this.stopped = false; this.copy = null;
-    this.files = new FolderVault(root, { onChange: change => { for (const file of change.late ?? []) { this.late.push(file); if (file.told) this.warnings.push(file.told); } }, onError: error => this.warnings.push(error.message) });
+    this.files = new FolderVault(root, { fetching: null, onChange: change => { for (const file of change.late ?? []) { this.late.push(file); if (file.told) this.warnings.push(file.told); } }, onError: error => this.warnings.push(error.message) });
     this.root = this.files.root; this.files.checkOwn();
   }
   /** `업무/회의`, `업무/회의.md` or a full path, as the name on the disk. Links are refused, wherever they lead. */
@@ -54,13 +56,26 @@ export class Folder {
   }
 
   // ── Reading ──────────────────────────────────────────────────────────────
+  /** Bring a note and its record here from iCloud, before anything is read or locked. What does not come in time is refused: nothing is written on top of it. */
+  async bring(rel) {
+    const end = Date.now() + FETCH, note = this.files.file(rel), record = this.files.recordFile(rel), top = path.join(this.files.own, 'authorship');
+    const get = async full => { for (let i = 0; ; i++) { if (!fs.existsSync(full) || this.files.isHere(full)) return ''; const reason = await this.files.cloud.fetch(full, Math.max(1, end - Date.now())); if (!reason || reason === 'gone' || reason === 'slow' || i === 2 || Date.now() > end) return reason; await sleep(300); } };
+    if (!fs.existsSync(note)) return;
+    // Without a record under its name, the note may have been renamed: then one of those without a note is its.
+    const stray = fs.existsSync(record) || !this.files.ownStat(top) ? [] : fs.readdirSync(top, { recursive: true }).filter(name => name.endsWith('.json') && !fs.existsSync(path.join(this.root, name.slice(0, -5) + '.md'))).map(name => path.join(top, name)).filter(full => !this.files.isHere(full));
+    const [text, own, ...others] = await Promise.all([note, record, ...stray.slice(0, 8)].map(get));
+    if (text) throw this.notHere(rel); if (own) throw new Refused('away', `${rel}: iCloud에서 이 노트의 출처 기록을 아직 받지 못했습니다. 누가 쓴 글인지 알 수 없어 읽거나 쓰지 않았습니다. 잠시 후 다시 실행해 주세요.`);
+    if (others.some(Boolean) || stray.length > 8) this.warnings.push(`${rel}: iCloud에서 받지 못한 출처 기록이 있어서, 이름을 바꾼 노트라면 종류가 실제와 다를 수 있습니다.`);
+  }
+  notHere(rel) { return new Refused('away', `${rel}: iCloud에서 아직 받지 못한 노트입니다. 빈 노트가 아닙니다. 읽거나 쓰지 않았습니다. 인터넷 연결을 확인하고 잠시 후 다시 실행해 주세요.`); }
   marksFor(rel, text, stored) {
     if (stored && stored.version > 1) throw new Refused('unreadable', `${rel}: 이 버전의 folio가 모르는 새 형식의 출처 기록이 있어서 쓰지 않습니다.`);
     const recorded = stored && fromRecord(stored); let marks = recorded ? follow(recorded, stored.text, text) : declared(text, { first: !stored && claimsHuman(text) && this.files.firstSeen().has(textHash(text)) });
     return recorded && marks !== recorded ? overlay(marks, declared(text, { property: false })) : marks;
   }
   /** The note as it is on the disk now. `claim` moves the record of a renamed note to its new name. */
-  load(rel, { claim = false } = {}) {
+  load(rel, options) { try { return this.loadHere(rel, options); } catch (error) { if (isAwayError(error)) throw this.notHere(rel); throw error; } }
+  loadHere(rel, { claim = false } = {}) {
     let file = null; const end = Date.now() + EMPTY_WAIT, record = () => { this.files.records.delete(rel); return this.files.newRecord(rel); };
     for (;;) { // Another program may have emptied the file and be about to fill it.
       file = this.files.read(rel); if (!file) throw new Refused('not-found', `${rel}: 노트가 없습니다.`);
@@ -79,8 +94,8 @@ export class Folder {
     for (let i = 0; i < LOOKS; i++) { const stamp = this.stamps(rel), file = this.inode(rel); if (!file) return { stamp, missing: true }; const note = this.load(rel); if (this.stamps(rel) === stamp) return { ...note, stamp, file }; pause(10); }
     return null;
   }
-  /** Every readable note, without its marks. */
-  async all() { const { files } = await this.files.list(); return (await this.files.readNotes(files)).filter(file => !file.readonly).sort((a, b) => a.path < b.path ? -1 : 1); }
+  /** Every note, without its marks. `away`: only its name is here. */
+  async all() { const { files, unread } = await this.files.list(); if (unread.length) this.warnings.push(`폴더 ${unread.length}개를 읽지 못해 그 안의 노트는 찾아보지 못했습니다.`); return (await this.files.readNotes(files)).filter(file => !file.readonly || file.away).sort((a, b) => a.path < b.path ? -1 : 1); }
 
   // ── One command at a time ────────────────────────────────────────────────
   /** Folio and Obsidian do not know this lock. It keeps commands apart, for the few milliseconds of a write. */
@@ -137,7 +152,7 @@ export class Folder {
         if (this.files.hasDraft(rel)) return null;
         const kept = version && this.files.keepVersion(rel, note.hash, version, version === ADDED ? VERSIONS : 0);
         const result = this.files.save(rel, next.text, note.hash);
-        if (result.busy) return null;
+        if (result.busy) return null; if (result.away) throw this.notHere(rel);
         if (result.conflict) { pause(20); continue; }
         if (result.missing) throw new Refused('not-found', `${rel}: 노트가 방금 사라졌습니다.`);
         this.bases.set(note.hash, note.text); const file = this.inode(rel); return { note, ...next, kept, file, recorded: this.settleRecord(rel, next, this.files.saveRecord(rel, this.recordWith(next.marks, next.text, file)) ?? {}, file) };
