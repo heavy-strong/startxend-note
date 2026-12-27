@@ -392,7 +392,8 @@ export class FolderVault {
     try {
       const tagged = copyToReplace(full, temp); // Permissions come along in any case.
       this.fill(temp, bytes, current.stat.birthtimeMs / 1000); // A `Date` would round it, and by it a note is known again.
-      const check = this.readSettled(full, before.hash);
+      let check = this.readSettled(full, before.hash); // Shorter than its size: once, because it is just being written; again and again, because it cannot be read.
+      for (let i = 1; i < 5 && check?.bytes?.length < check?.stat.size; i++) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10); check = this.readSettled(full, before.hash); }
       if (!check) return { missing: true };
       if (!check.bytes?.equals(current.bytes)) return { conflict: true, file: this.outside(rel, this.describe(rel, check.bytes, check.stat), check) };
       // iCloud has returned nothing for a file with a size. What was not read must not be replaced.

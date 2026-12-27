@@ -84,3 +84,8 @@ test('folio 명령이 쓴 직후 노트가 옮겨지면, 합치지 못한 늦은
   const ended = new Promise(done => child.on('close', done)); assert.ok(await until(() => fs.readFileSync(file, 'utf8').includes('에이전트 글'))); bytesInto(fd, Buffer.from(late)); fs.renameSync(file, path.join(root, '나.md')); assert.equal(await ended, 8, out);
   const { warnings } = JSON.parse(out); assert.equal(warnings.length, 1); const place = warnings[0].match(/\.folio\/history\/.*?\.md/)[0]; assert.equal(fs.readFileSync(path.join(root, place), 'utf8'), late);
 });
+test('저장하는 순간 다른 앱이 파일을 줄여 한 번 크기와 다르게 읽혀도 저장한다', t => {
+  const root = tempFolder(t), file = path.join(root, '가.md'); fs.writeFileSync(file, OURS); const vault = new FolderVault(root), { hash } = vault.read('가.md'), { statSync } = fs; t.after(() => vault.close()); let reads = 0;
+  fs.statSync = (name, ...rest) => { const stat = statSync(name, ...rest); if (String(name) === file && ++reads === 2) stat.size += 100; return stat; }; t.after(() => { fs.statSync = statSync; }); // The second look is the one before the file is replaced: the size is still the old one.
+  const saved = vault.save('가.md', '새 글\n', hash); fs.statSync = statSync; assert.ok(saved.hash); assert.ok(reads > 2); assert.equal(fs.readFileSync(file, 'utf8'), '새 글\n');
+});
