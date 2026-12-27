@@ -129,7 +129,7 @@ export class FolderVault {
   writeJson(full, value) {
     const bytes = JSON.stringify(value), temp = path.join(this.ownFolder('tmp'), randomUUID()); let stamp;
     fs.mkdirSync(path.dirname(full), { recursive: true, mode: 0o700 });
-    try { fs.writeFileSync(temp, bytes, { flag: 'wx', mode: 0o600 }); stamp = FolderVault.stamp(fs.statSync(temp)); fs.renameSync(temp, full); } finally { fs.rmSync(temp, { force: true }); }
+    try { fs.writeFileSync(temp, bytes, { flag: 'wx', mode: 0o600 }); const stat = fs.statSync(temp); stamp = FolderVault.stamp(stat); fs.renameSync(temp, full); this.cloud.isHere(full, stat.ino); } finally { fs.rmSync(temp, { force: true }); }
     return { hash: hashOf(bytes), stamp };
   }
   /** A record somebody else wrote since we last looked, or null. `aside`: ours is about to take the place of a damaged one, which is kept. */
@@ -323,7 +323,7 @@ export class FolderVault {
   /** Every read of the vault goes through here. A file whose content is only in iCloud would stop the whole program: it is an error instead (`EAWAY`). */
   readHere(full, most = Infinity) {
     const stat = fs.statSync(full); if (stat.isFile() && stat.size <= most && this.cloud.isAway(full, stat)) throw awayError(full);
-    return { stat, bytes: stat.isFile() && stat.size <= most ? fs.readFileSync(full) : null };
+    return { stat, bytes: stat.isFile() && stat.size <= most ? this.cloud.isBlank(full, stat) ? Buffer.alloc(0) : fs.readFileSync(full) : null };
   }
   isHere(full) { const stat = fs.statSync(full, { throwIfNoEntry: false }); return Boolean(stat) && !this.cloud.isAway(full, stat); }
   readBytes(full) {
@@ -447,7 +447,7 @@ export class FolderVault {
       try {
         let bytes = null; if (stat.size <= MAX_NOTE) for (let i = 1; ; i++) {
           if (stuck) throw awayError(full); // The threads for files are taken by reads that do not end.
-          bytes = await this.limited(fs.promises.readFile(full), READ_WAIT); if (bytes.length >= stat.size) break;
+          bytes = this.cloud.isBlank(full, stat) ? Buffer.alloc(0) : await this.limited(fs.promises.readFile(full), READ_WAIT); if (bytes.length >= stat.size) break;
           if (i === 5) throw awayError(full); await sleep(10); stat = await fs.promises.stat(full); // Being written, or iCloud answered with less than there is.
         }
         notes.push(this.remember(rel, this.describe(rel, bytes, stat), stat));
@@ -495,7 +495,7 @@ export class FolderVault {
       if (!check.bytes?.equals(current.bytes)) return { conflict: true, file: this.outside(rel, this.describe(rel, check.bytes, check.stat), check) };
       try { fs.linkSync(full, old); } catch (error) { if (!noLinks(error)) throw error; }
       stat = fs.statSync(temp); // Before it comes to its place: afterwards another program's file could be there already.
-      fs.renameSync(temp, full); if (!tagged) this.onError(new Error(`${rel}: Finder 태그를 새 파일로 옮기지 못했습니다.`));
+      fs.renameSync(temp, full); this.cloud.isHere(full, stat.ino); if (!tagged) this.onError(new Error(`${rel}: Finder 태그를 새 파일로 옮기지 못했습니다.`));
     } finally { fs.rmSync(temp, { force: true }); }
     this.watchLateWrite(rel, old, before.hash);
     const created = madeAt(stat), here = path => pathKey(path) === pathKey(rel);
@@ -559,7 +559,7 @@ export class FolderVault {
       try {
         fs.writeFileSync(temp, '', { flag: 'wx', mode: 0o644 });
         this.fill(temp, Buffer.from(encodeText(format, text), 'utf8'), created && new Date(created), updated ? new Date(updated) : undefined);
-        moveNew(temp, full); // Fails if the name was taken meanwhile.
+        const { ino } = fs.statSync(temp); moveNew(temp, full); this.cloud.isHere(full, ino); // Fails if the name was taken meanwhile.
       } catch (error) { if (error.code !== 'EEXIST' || exact) throw error; taken.add(pathKey(name + '.md')); continue; }
       finally { fs.rmSync(temp, { force: true }); }
       if (this.ready) this.recordWork(() => this.asideGrowth(rel));

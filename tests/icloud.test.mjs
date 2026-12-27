@@ -59,6 +59,15 @@ test('여러 노트가 응답하지 않아도 폴더가 바로 열리고 다른 
   cloud.mode(path.join(root, '노트 0.md')); start = performance.now(); const oldest = store.away().at(0); cloud.mode(path.join(root, oldest.path)); void store.bring(oldest); assert.ok(await until(() => !oldest.away, 3000)); t.diagnostic(`opened note after ${Math.round(performance.now() - start)} ms`);
   start = performance.now(); await vault.close(); assert.ok(performance.now() - start < 1000); // Going to another folder does not wait either.
 });
+test('`stat`이 한동안 답하지 않아도 앱은 한 번만 멈추고, 새 노트와 빈 노트는 잠기지 않는다', async t => {
+  const root = tempFolder(t), cloud = iCloud(t); put(root, '빈 노트.md', ''); put(root, '글.md', '글\n'); const gone = put(root, '없음.md', '없는 글\n'), { store, note, vault } = await openStore(t, root, { cloud: cloud.cloud({ answers: 500, again: 300 }), fetching: { pauses: PAUSES } }); await sleep(1200);
+  let last = performance.now(), stops = [], timer = setInterval(() => { const now = performance.now(); if (now - last > 1000) stops.push(Math.round(now - last)); last = now; }, 10); t.after(() => clearInterval(timer));
+  cloud.silent(true); const made = await store.create('', '새 노트'); assert.equal(made.away, ''); store.edit(made, '첫 글'); await store.flush(); assert.equal(get(root, '새 노트.md'), '첫 글'); // Folio has written it itself.
+  for (let i = 0; i < 6; i++) { put(root, `밖의 빈 노트 ${i}.md`, ''); if (i < 3) { fs.writeFileSync(path.join(root, `밖 ${i}.md`), ''); fs.truncateSync(path.join(root, `밖 ${i}.md`), 9); } }
+  assert.ok(await until(() => [0, 1, 2, 3, 4, 5].every(i => note(`밖의 빈 노트 ${i}`)?.away === '') && [0, 1, 2].every(i => note(`밖 ${i}`)?.away === ''))); assert.ok(stops.length <= 1, String(stops)); assert.equal(note('밖의 빈 노트 0').readonly, '');
+  cloud.evict(gone, 'slow'); store.edit(note('없음'), '없는 글\n더\n'); await store.flush(); assert.ok(await until(() => get(root, '없음.md') === '없는 글\n더\n')); assert.ok(stops.length <= 1, String(stops)); // Also now nothing is written on top of what is not here.
+  cloud.silent(false); assert.ok(await until(() => !vault.cloud.silent)); cloud.evict(path.join(root, '글.md')); assert.ok(!vault.isHere(path.join(root, '글.md')));
+});
 test('한 번에 몇 개씩만 받는다', async t => {
   const root = tempFolder(t), cloud = iCloud(t); for (let i = 0; i < 12; i++) cloud.evict(put(root, `노트 ${i}.md`, `글 ${i}\n`), 'slow'); const { store, vault } = await open(t, root, cloud); let most = 0; const timer = setInterval(() => { most = Math.max(most, vault.cloud.running.size); }, 5); t.after(() => clearInterval(timer));
   assert.ok(await until(() => !store.away().length, 10_000)); assert.ok(most <= 3, String(most)); for (let i = 0; i < 12; i++) assert.equal(store.byPath(`노트 ${i}.md`).content, `글 ${i}\n`);

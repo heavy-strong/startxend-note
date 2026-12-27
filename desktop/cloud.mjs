@@ -7,6 +7,7 @@ import path from 'node:path';
 
 const DATALESS = 0x40000000; // SF_DATALESS in st_flags, which Node.js does not show
 const PATHS = 400;           // for one call of `stat`
+const ANSWER = 2000, ANSWERS = 5000, AGAIN = 5000; // How long `stat` may take for one file and for many, and when to look whether it answers again.
 export const SLOTS = 3, LIMIT = 60_000, PAUSES = [5000, 30_000]; // At most three tries; then only when somebody asks or the file changes.
 const mark = stat => `${stat.ino}:${stat.size}:${stat.ctimeMs}:${stat.blocks}`; // Taking a content away changes the ctime.
 const parse = (out, count) => { const lines = String(out ?? '').trim().split('\n'); return lines.length === count && lines.every(line => /^\d+$/.test(line)) ? lines.map(line => Boolean(Number(line) & DATALESS)) : null; };
@@ -17,24 +18,41 @@ export const awayError = file => Object.assign(new Error('iCloud에서 아직 �
 
 /** What the system says about these files. `FOLIO_CLOUD_TEST` is a folder with a `stat` and a `cat` for the tests. */
 export class Cloud {
-  constructor({ tools = process.env.FOLIO_CLOUD_TEST, on = process.platform === 'darwin' || Boolean(tools) } = {}) {
+  constructor({ tools = process.env.FOLIO_CLOUD_TEST, on = process.platform === 'darwin' || Boolean(tools), answers = ANSWERS, again = AGAIN } = {}) {
+    Object.assign(this, { answers, again });
     this.on = on; this.stat = tools ? path.join(tools, 'stat') : '/usr/bin/stat'; this.cat = tools ? path.join(tools, 'cat') : '/bin/cat';
-    this.seen = new Map(); this.running = new Set();
+    this.seen = new Map(); this.running = new Set(); this.silent = false;
   }
   /** Without blocks a file can still be here: an empty one, or one that APFS keeps compressed. Only the flag tells. */
   isAway(full, stat) {
     if (!this.on || stat.blocks > 0 || !stat.isFile()) return false;
     const known = this.seen.get(full), now = mark(stat); if (known?.now === now) return known.away;
-    const found = parse(spawnSync(this.stat, ['-f', '%f', full], { encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL' }).stdout, 1); // Asks only for what `stat` has just read.
-    return this.note(full, now, found ? found[0] : true);
+    const answer = this.silent ? null : spawnSync(this.stat, ['-f', '%f', full], { encoding: 'utf8', timeout: ANSWER, killSignal: 'SIGKILL' }), found = parse(answer?.stdout, 1); // Asks only for what `stat` has just read.
+    if (found) return this.note(full, now, found[0]);
+    // No answer is none: nothing is remembered. Reading could stop the whole program, so `cat` has to read it first. An empty file has nothing to read.
+    if (answer?.error?.code === 'ETIMEDOUT') this.listen(full);
+    return stat.size > 0;
   }
+  /** One file has stopped the program for a while. No other one does, until `stat` answers again. */
+  listen(full) {
+    if (this.silent) return; this.silent = true;
+    const ask = () => {
+      const child = execFile(this.stat, ['-f', '%f', full], { timeout: this.answers, killSignal: 'SIGKILL' }, error => { this.running.delete(stop); if (this.stopped) return; if (error?.killed) setTimeout(() => { if (!this.stopped) ask(); }, this.again).unref(); else this.silent = false; });
+      const stop = () => { child.kill('SIGKILL'); child.stdout?.destroy(); child.stderr?.destroy(); child.unref(); }; child.unref(); child.stdout?.unref?.(); child.stderr?.unref?.(); this.running.add(stop);
+    };
+    ask();
+  }
+  /** Is this file empty as far as anybody can say? Then it is not read: that could still wait for iCloud. */
+  isBlank(full, stat) { return this.on && stat.isFile() && !stat.size && !stat.blocks && this.seen.get(full)?.now !== mark(stat); }
+  /** This program has written the file or `cat` has read it to its end, so it is here. `ino`: only if it still is that file. */
+  isHere(full, ino) { if (!this.on) return; const stat = fs.statSync(full, { throwIfNoEntry: false }); if (stat?.ino === ino && !(stat.blocks > 0)) this.note(full, mark(stat), false); }
   note(full, now, away) { if (this.seen.size > 50_000) this.seen.clear(); this.seen.set(full, { now, away }); return away; }
   /** The same for many files, without waiting for each. Afterwards `isAway` knows the answers. */
   async look(files) {
     if (!this.on) return;
     const open = files.filter(([full, stat]) => stat.isFile() && !(stat.blocks > 0) && this.seen.get(full)?.now !== mark(stat));
-    for (let i = 0; i < open.length; i += PATHS) {
-      const part = open.slice(i, i + PATHS), found = parse(await new Promise(done => execFile(this.stat, ['-f', '%f', ...part.map(([full]) => full)], { timeout: 20_000, killSignal: 'SIGKILL' }, (_error, out) => done(out))), part.length);
+    for (let i = 0; i < open.length && !this.silent; i += PATHS) {
+      const part = open.slice(i, i + PATHS), found = parse(await new Promise(done => execFile(this.stat, ['-f', '%f', ...part.map(([full]) => full)], { timeout: this.answers, killSignal: 'SIGKILL' }, (error, out) => { if (error?.killed) this.listen(part[0][0]); done(out); })), part.length);
       if (found) part.forEach(([full, stat], at) => this.note(full, mark(stat), found[at])); // Else one of them has just gone: `isAway` asks for each.
     }
   }
@@ -50,11 +68,13 @@ export class Cloud {
       child.on('close', code => {
         if (code !== 0) return end(problem.trim() || 'failed');
         let stat; try { stat = fs.statSync(full); } catch { return end('gone'); }
-        end(size !== stat.size || this.isAway(full, stat) ? 'short' : ''); // iCloud has answered with nothing and no error.
+        if (size !== stat.size) return end('short'); // iCloud has answered with nothing and no error.
+        if (this.isAway(full, stat)) { if (this.seen.get(full)?.now === mark(stat)) return end('short'); this.note(full, mark(stat), false); } // Without an answer, what was read counts.
+        end('');
       });
     });
   }
-  stop() { for (const stop of [...this.running]) stop(); }
+  stop() { this.stopped = true; for (const stop of [...this.running]) stop(); }
 }
 
 /**
