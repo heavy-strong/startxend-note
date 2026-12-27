@@ -104,3 +104,20 @@ for (const [clock, now] of [['a real clock', null], ['a clock that stands still'
   const second = await openStore(t, root); assert.deepEqual(second.store.growthOf(second.note('제목')), []); assert.deepEqual(second.store.growthOf(second.note('고침')), [two]); assert.ok(fs.readdirSync(path.join(root, '.folio/growth')).some(name => /^제목~before-/.test(name.normalize('NFC')))); await second.vault.close();
   fs.writeFileSync(path.join(root, '제목 옛것.md'), kept); const third = await openStore(t, root); assert.deepEqual(third.store.growthOf(third.note('제목 옛것')).map(item => item.id), [one.id]);
 });
+
+test('entries stay with their note when it is edited while they are being saved', async t => {
+  const old = '물은 섭씨 100도에서 끓는다. ' + QUOTE, root = folder(t, { '제목.md': old, '옛 이름.md': '다른 이야기. ' + QUOTE }), { store, vault, bridge, note } = await openStore(t, root), one = entry('recall', {}), two = entry('recall', {}), type = name => { const text = note(name).content + ' 더.'; store.edit(note(name), text, { runs: [[text.length, 'm']], origins: {} }); };
+  // The file is written, but the page does not know it yet. Then the person types, and Folio closes.
+  const save = bridge.saveGrowth; for (const [name, item] of [['제목', one], ['옛 이름', two]]) {
+    const written = Promise.withResolvers(), typed = Promise.withResolvers(); bridge.saveGrowth = async (...args) => { const result = await save(...args); written.resolve(); await typed.promise; return result; };
+    const added = store.addGrowth(note(name), [item]); await written.promise; type(name); const flushed = store.flush(); typed.resolve(); await Promise.all([added, flushed]);
+  }
+  await store.enqueue(() => {}); await vault.close(); fs.writeFileSync(path.join(root, '제목.md'), '회의는 화요일에 하기로 했다. 준비물은 노트북과 충전기이다.'); fs.renameSync(path.join(root, '옛 이름.md'), path.join(root, '새 이름.md'));
+  const next = await openStore(t, root); assert.deepEqual([next.store.growthOf(next.note('제목')), next.store.growthOf(next.note('새 이름'))], [[], [two]]);
+});
+test('a renamed note is found again when Folio added a property to it with the last save', async t => {
+  const old = '---\ntags: a\n---\n글. ' + QUOTE + '\n', added = '붙여넣은 AI 글입니다. 물은 섭씨 100도에서 끓습니다.\n', root = folder(t, { '가.md': old }), { store, vault, note } = await openStore(t, root), one = entry('recall', {});
+  await store.addGrowth(note('가'), [one]); store.edit(note('가'), old + added, { runs: [[old.length, 'm'], [added.length, 'a:x']], origins: { x: { kind: 'ai', how: 'paste', text: added.trim() } } }); await store.flush(); await vault.close();
+  assert.match(fs.readFileSync(path.join(root, '가.md'), 'utf8'), /^authorship: mixed$/m); fs.renameSync(path.join(root, '가.md'), path.join(root, '나.md'));
+  const next = await openStore(t, root); assert.deepEqual(next.store.growthOf(next.note('나')), [one]);
+});
