@@ -139,6 +139,15 @@ test('여러 번 받지 못한 파일도 다시 여기에 있으면 기다리던
   assert.ok(await until(() => get(root, '가.md') === '첫 줄\n쓴 글\n', 3000)); assert.equal(record.lacking, ''); assert.equal(vault.fetcher.jobs.size, 0); await store.flush();
 });
 
+for (const how of ['밖에서 이름을 바꿈', '밖에서 지움']) test(`받지 못한 노트에 임시로 보관한 글은 노트의 이름이 바뀌거나 노트가 없어져도 그 자리에서 돌아온다: ${how}`, async t => {
+  const root = tempFolder(t), cloud = iCloud(t), journal = journalOf(), file = put(root, '가.md', '첫 줄\n\n끝 줄\n'), options = { journal, fetching: { limit: 10_000, pauses: [60_000] } };
+  { const first = await open(t, root, cloud, options); await sleep(1200); cloud.evict(file, 'empty'); first.store.edit(first.note('가'), '첫 줄\n쓴 글\n\n끝 줄\n', { runs: [[4, 'u'], [4, 'm'], [5, 'u']], origins: {} }); first.store.writeJournal(); first.store.stopTimers(); first.store.schedule = () => {}; first.store.lack = () => {}; await first.vault.close(); }
+  const { store, note, notices, vault } = await open(t, root, cloud, options); await sleep(1200); assert.ok(note('가').away); assert.equal(store.kept.length, 1); const item = note('가'), to = path.join(root, '새 이름.md');
+  if (how === '밖에서 지움') { fs.unlinkSync(file); assert.ok(await until(() => note('가')?.content.includes('쓴 글'))); assert.match(notices.join(), /되살렸습니다/); assert.equal(get(root, '가.md'), '첫 줄\n쓴 글\n\n끝 줄\n'); assert.deepEqual(journal.read(root), []); return; }
+  fs.renameSync(file, to); assert.ok(await until(() => note('새 이름') === item)); assert.equal(journal.read(root)[0].path, '새 이름.md'); // Also if the app ends now.
+  cloud.mode(to); await vault.fetch('새 이름.md'); assert.ok(await until(() => !item.away)); await store.flush(); assert.ok(await until(() => get(root, '새 이름.md').includes('쓴 글'))); assert.deepEqual(files(root), ['새 이름.md']); assert.ok(kinds(store, item).some(([length, mark]) => length === 4 && mark === 'm')); assert.equal(store.kept.length, 0); assert.deepEqual(journal.read(root), []);
+});
+
 // ── 6. 출처 기록 ──────────────────────────────────────────────────────────────
 test('여기에 없거나 읽히지 않는 기록 위에 새 기록을 쓰지 않는다', async t => {
   const root = tempFolder(t), cloud = iCloud(t), text = 'AI 글\n'; put(root, '가.md', text); const record = put(root, '.folio/authorship/가.json', recordOf(text)); cloud.evict(record, 'empty'); const { store, note } = await open(t, root, cloud, { journal: journalOf() }); store.recordRetry = 100;

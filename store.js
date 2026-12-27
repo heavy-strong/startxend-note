@@ -693,13 +693,19 @@ export class NoteStore {
       if (this.isDirty(note)) { this.schedule(); continue; } // Saving creates it again.
       this.keepGrowth(note); this.forget(note); this.on.text(note, null);
     }
+    // Text that waited for a note that is gone: at once, as at the next start.
+    const alone = this.kept.filter(entry => !entry.growth && !entry.hash && removed.includes(entry.path) && !this.isUnread(entry.path));
+    if (alone.length) { this.kept = this.kept.filter(entry => !alone.includes(entry)); const count = await this.recover(alone, () => this.saveDirty()); if (count) this.on.notice(`없어진 노트에 저장하지 못했던 글이 있어 ${alone.map(({ path }) => `“${split(path)[1]}”`).join(', ')} 노트로 되살렸습니다.`); }
     for (const { path, record, copy } of records) { const note = this.byPath(path); if (note && !note.readonly) this.absorbRecord(note, record, { copy }); }
     for (const { path, growth: value } of growth) { const note = this.byPath(path); if (note && !note.readonly) this.absorbGrowth(note, value); }
     if (folders) this.folders = folders;
     if (added.length || removed.length || renamed.length || folders || trash.length || starred) this.on.list();
   }
   forget(note) { this.notes = this.notes.filter(item => item !== note); this.records.delete(note.id); }
-  place(note, path) { note.path = path; [note.folder, note.title] = split(path); }
+  place(note, path) {
+    const waiting = note.away ? this.kept.filter(entry => entry.path === note.path) : []; for (const entry of waiting) entry.path = path; // Text that waits for this note goes with it.
+    note.path = path; [note.folder, note.title] = split(path); if (waiting.length) this.writeJournal();
+  }
 
   // ── Files ────────────────────────────────────────────────────────────────
   create(folder, title, text = '', { created, updated } = {}, marks = declared(text)) {
