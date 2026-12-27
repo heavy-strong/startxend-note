@@ -36,3 +36,11 @@ test('복사 명령이 끝나지 않거나 실패하면 정한 시간 안에 태
   const start = Date.now(); assert.equal(copyToReplace(from, path.join(root, 'b'), { cp: slow, limit: 300 }), false); assert.ok(Date.now() - start < 3000); assert.equal(fs.readFileSync(path.join(root, 'b'), 'utf8'), '글');
   assert.equal(copyToReplace(from, path.join(root, 'c'), { cp: '/usr/bin/false' }), false); assert.equal(fs.readFileSync(path.join(root, 'c'), 'utf8'), '글');
 });
+test('저장하지 못했으면 Finder 태그 알림은 하지 않는다', { skip }, async t => {
+  const { root, file } = tagged(t), errors = [], vault = new FolderVault(root, { onError: error => errors.push(error.message) }), { hash } = vault.read('가.md'); run('/usr/bin/chflags', 'uchg', file);
+  try { assert.throws(() => vault.save('가.md', '새 글\n', hash)); } finally { run('/usr/bin/chflags', 'nouchg', file); } assert.deepEqual(errors, []); await vault.close();
+});
+test('복제가 안 되는 디스크처럼 권한이 줄어든 사본도 원래 권한으로 맞춘다', { skip }, t => {
+  const root = tempFolder(t), from = path.join(root, 'a'), cp = path.join(root, 'cp'); fs.writeFileSync(from, '글'); fs.writeFileSync(cp, '#!/bin/sh\n/bin/cp "$2" "$3" && /bin/chmod go-w "$3"\n', { mode: 0o755 });
+  for (const mode of [0o600, 0o660, 0o664, 0o666, 0o775]) { fs.chmodSync(from, mode); const to = path.join(root, 'b' + mode); assert.equal(copyToReplace(from, to, { cp, limit: 30_000 }), true); assert.equal(fs.statSync(to).mode & 0o777, mode); }
+});

@@ -390,7 +390,7 @@ export class FolderVault {
     const temp = path.join(this.ownFolder('tmp'), randomUUID());
     const old = temp + '.old';
     try {
-      if (!copyToReplace(full, temp)) this.onError(new Error(`${rel}: Finder 태그를 새 파일로 옮기지 못했습니다.`)); // Permissions come along in any case.
+      const tagged = copyToReplace(full, temp); // Permissions come along in any case.
       this.fill(temp, bytes, current.stat.birthtimeMs / 1000); // A `Date` would round it, and by it a note is known again.
       const check = this.readSettled(full, before.hash);
       if (!check) return { missing: true };
@@ -398,7 +398,7 @@ export class FolderVault {
       // iCloud has returned nothing for a file with a size. What was not read must not be replaced.
       if (check.bytes.length < check.stat.size) throw Object.assign(new Error('파일의 내용을 끝까지 읽지 못해서 저장하지 않았습니다.'), { code: 'EBUSY' });
       try { fs.linkSync(full, old); } catch (error) { if (!noLinks(error)) throw error; }
-      fs.renameSync(temp, full);
+      fs.renameSync(temp, full); if (!tagged) this.onError(new Error(`${rel}: Finder 태그를 새 파일로 옮기지 못했습니다.`));
     } finally { fs.rmSync(temp, { force: true }); }
     this.watchLateWrite(rel, old, before.hash);
     const stat = fs.statSync(full), created = madeAt(stat), here = path => pathKey(path) === pathKey(rel);
@@ -437,14 +437,14 @@ export class FolderVault {
           // This text is in no note yet, so it stays in the history even if merging it fails. The file itself goes there:
           // that needs no space, and it also has what its writer adds from now on.
           // What is no text is never reported as one: merged, it would take the text out of the note.
-          const file = this.describe(rel, found.bytes, found.stat); if (failed) file.readonly = failed; else if (!file.readonly && !file.text) file.readonly = '내용이 없습니다.';
-          const name = `늦은 쓰기 ${path.basename(old, '.old')}.md`; let told = '';
+          const file = this.describe(rel, found.bytes, found.stat); if (failed) file.readonly = failed; else if (!file.readonly && !file.text) file.readonly = '내용이 없습니다.'; else if (file.text.includes('\0')) file.readonly = '글이 아닌 내용(NUL)이 들어 있습니다.';
+          const name = `늦은 쓰기 ${path.basename(old, '.old')}.md`; let told = '', place = '';
           try {
-            const kept = path.join(this.ownFolder('history', localDay()), name); fs.renameSync(old, kept); this.versions?.push({ file: kept, size: found.stat.size });
-            if (file.readonly) told = `다른 앱이 “${titleOf(rel)}” 노트의 이전 파일에 읽을 수 없는 내용을 썼습니다. 노트에 합치지 않고 ${path.relative(this.root, kept)} 파일에 보관했습니다. ${file.readonly}`;
-            else if (!quiet) told = `다른 앱이 “${titleOf(rel)}” 노트의 이전 파일에 계속 쓰고 있어서 마지막에 쓴 글은 노트에 없을 수 있습니다. 전체 내용은 ${path.relative(this.root, kept)} 파일에 있습니다.`;
+            const kept = path.join(this.ownFolder('history', localDay()), name); fs.renameSync(old, kept); place = path.relative(this.root, kept); this.versions?.push({ file: kept, size: found.stat.size });
+            if (file.readonly) told = `다른 앱이 “${titleOf(rel)}” 노트의 이전 파일에 읽을 수 없는 내용을 썼습니다. 노트에 합치지 않고 ${place} 파일에 보관했습니다. ${file.readonly}`;
+            else if (!quiet) told = `다른 앱이 “${titleOf(rel)}” 노트의 이전 파일에 계속 쓰고 있어서 마지막에 쓴 글은 노트에 없을 수 있습니다. 전체 내용은 ${place} 파일에 있습니다.`;
           } catch (error) { this.onError(error); told = `다른 앱이 “${titleOf(rel)}” 노트에 늦게 쓴 글을 .folio/history에 보관하지 못했습니다. ${file.readonly ? `읽을 수 없는 내용이라 노트에 합치지 않았습니다. ${path.relative(this.root, old)} 파일은 다음에 폴더를 열 때 지워질 수 있습니다.` : '그 글이 노트나 충돌 노트에 있는지 확인해 주세요.'} ${error.message}`; }
-          this.onChange({ late: [{ ...file, base: hash, ...(told && { told }) }] }); // `base`: what its writer had started from.
+          this.onChange({ late: [{ ...file, base: hash, place, ...(told && { told }) }] }); // `base`: what its writer had started from. `place`: where it is kept.
         } else fs.rmSync(old, { force: true });
       } catch (error) { this.late.delete(old); this.onError(error); }
     };

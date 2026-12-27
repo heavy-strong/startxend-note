@@ -188,7 +188,7 @@ export class Folder {
     try {
       for (;;) {
         while (this.late.length) {
-          const file = this.late.shift(), result = await this.takeLate(rel, this.bases.get(file.base) ?? last.note.text, file);
+          const file = this.late[0], result = await this.takeLate(rel, this.bases.get(file.base) ?? last.note.text, file); this.late.shift(); // Not before: see `close`.
           // If our text had been written over before, what we wrote is still the measure.
           if (!result.same && judge(last, result, mine, body, passage) === 'kept') again({ ...result, note: { text: file.text } }); else { end = Date.now() + SETTLE; seen = ''; }
         }
@@ -232,5 +232,9 @@ export class Folder {
     return result;
   }
   stop() { this.stopped = true; }
-  close() { return this.files.close(); }
+  /** Text that came late and is in no note, because the command ended before that: it says where it is. */
+  async close() {
+    await this.files.close();
+    for (const { title, place, told } of this.late.splice(0)) if (!told && place) this.warnings.push(`다른 앱이 “${title}” 노트에 늦게 쓴 글을 노트에 합치지 못했습니다. ${place} 파일에 보관했습니다.`);
+  }
 }

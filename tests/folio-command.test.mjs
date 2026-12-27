@@ -396,3 +396,13 @@ for (const [how, back] of [['복사하면', (from, to) => fs.copyFileSync(from, 
   await store.external({ changed: [vault.outside('회의.md', vault.describe('회의.md', ...Object.values(vault.readBytes(path.join(root, '회의.md')))), vault.readBytes(path.join(root, '회의.md')))] }); await store.flush();
   assert.equal(note('회의').content, old); assert.match(notices.join(), /이전 내용으로 되돌렸습니다/); const copy = files(root).find(name => name.includes('충돌')); assert.equal(get(root, copy), mine);
 });
+for (const next of [false, true]) test(`Folio가 본 적 없는 옛 버전을 이력에서 옮겨 와서 방금 쓴 줄이 빠지면, 그 글을 따로 남긴다: 다음 명령 ${next ? '있음' : '없음'}`, async t => {
+  const old = '# 회의\n\n' + '같은 문단입니다. '.repeat(20) + '\n\n끝 줄\n', mine = old.replace('\n\n끝', '\n\n방금 쓴 줄\n\n끝'), root = folder(t, { '회의.md': '짧은 글\n' }), { store, vault, note, notices } = await openStore(t, root), command = new Folder(root); t.after(() => command.close()); vault.ready = false;
+  const kept = path.join(root, '.folio/history/2026-01-01/회의.md'), file = path.join(root, '회의.md'); fs.mkdirSync(path.dirname(kept), { recursive: true }); fs.writeFileSync(kept, old); await sleep(20); store.edit(note('회의'), mine); await store.flush(); await sleep(20); fs.renameSync(kept, file); await sleep(20);
+  if (next) command.files.keepVersion('회의.md', command.load('회의.md').hash, '추가 전', 20); const found = vault.readBytes(file); await store.external({ changed: [vault.outside('회의.md', vault.describe('회의.md', found.bytes, found.stat), found)] }); await store.flush();
+  assert.equal(note('회의').content, old); assert.match(notices.join(), /되돌리기 전 내용을/); assert.deepEqual(files(root).filter(name => name.includes('충돌')).map(name => get(root, name)), [mine]);
+});
+test('다른 앱에서 방금 쓴 줄을 지우는 것은 되돌리기가 아니다', async t => {
+  const old = '# 회의\n\n' + '같은 문단입니다. '.repeat(20) + '\n\n끝 줄\n', root = folder(t, { '회의.md': '짧은 글\n' }), { store, note, notices } = await openStore(t, root); store.edit(note('회의'), old.replace('\n\n끝', '\n\n방금 쓴 줄\n\n끝')); await store.flush(); await sleep(20);
+  fs.writeFileSync(path.join(root, '회의.md'), old); assert.ok(await until(() => note('회의').content === old)); await store.flush(); assert.deepEqual(files(root), ['회의.md']); assert.deepEqual(notices, []);
+});

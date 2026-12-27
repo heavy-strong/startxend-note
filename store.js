@@ -4,7 +4,7 @@ import { absorbed, adopt, confirmation, declared, fill, follow, fromRecord, hasC
 import { alreadyIn, changesBetween, distance, merge3 } from './shared/merge.js';
 import { holds, mergeGrowth, quickHash, readGrowth, seenAt } from './shared/growth.js';
 import { invalidTitle, pathKey } from './shared/names.js';
-import { belongs, isOther, mayBelong } from './growth.js';
+import { aboutOf, belongs, isAbout, isOther, mayBelong } from './growth.js';
 import { applied, carried, fileIndex, leadsTo, linksOf, pending, pointsToFiles, retarget, stillRight, undone, fits } from './links.js';
 import { buildIndex } from './notes.js';
 
@@ -50,7 +50,7 @@ export class NoteStore {
     const note = { id: deleted ? file.id : 'n' + ++this.count, path: file.path, title: file.title, folder: file.folder, content: file.text, tags: [], star: false, created: file.created, updated: deleted ? file.deletedAt : file.updated, deleted, readonly: file.readonly };
     this.notes.push(note);
     // `base` is the text on disk as we last saw it; `recent` holds what our own saves replaced; `past` the hashes of all earlier versions.
-    this.records.set(note.id, { hash: file.hash, base: file.text, format: file.format, seq: file.seq ?? 0, recent: [], past: [], emptied: null, before: null, links: [], typedAt: 0, externalAt: 0, growth: file.growth ?? null, growthDirty: false, stored: file.record, first: file.first, marks: null, savedMarks: null });
+    this.records.set(note.id, { hash: file.hash, base: file.text, format: file.format, seq: file.seq ?? 0, recent: [], past: [], emptied: null, before: null, links: [], typedAt: 0, externalAt: 0, growth: file.growth ?? null, growthDirty: false, old: file.record?.text, stored: file.record, first: file.first, marks: null, savedMarks: null });
     return note;
   }
   /** A note we just wrote together with its record. */
@@ -67,7 +67,7 @@ export class NoteStore {
     this.finishLinks(list); // First: a draft with the same new addresses is no conflict then.
     const count = await this.recover(); if (list.length) await this.enqueue(() => this.saveDirty()).catch(() => {});
     this.tellLinks([...this.drafted, ...list.filter(({ path }) => !this.drafted.some(item => item.path === path))]); await this.bridge.linked?.([]); // Tried once. What was not possible now is not tried again later, when nobody remembers it.
-    const back = this.returnGrowth({ named: true }), lost = this.kept.filter(entry => entry.growth && !entry.told); await this.checkGrowth(); await this.findGrowth(); this.refreshGrowth();
+    await this.checkGrowth(); const back = this.returnGrowth(), lost = this.kept.filter(entry => entry.growth && !entry.told); await this.findGrowth(); this.refreshGrowth();
     if (back) this.on.notice(`지난번에 저장하지 못한 생각 기록 ${back}개를 복구했습니다.`);
     if (lost.length) { for (const entry of lost) entry.told = true; this.settleJournal(); this.on.notice(`지난번에 저장하지 못한 생각 기록의 노트를 찾지 못했습니다: ${lost.map(({ path }) => `“${split(path)[1]}”`).join(', ')}. 기록은 임시로 보관하며, 노트가 돌아오면 다시 연결합니다.`); }
     return count;
@@ -188,7 +188,7 @@ export class NoteStore {
   /** What is seen now is newer than what was known, even within one millisecond or when a clock was ahead. Else the old print stays, and the entries go to whatever takes the name. */
   growthValue(note, entries = []) {
     const time = Math.max(this.now(), seenAt(this.record(note).growth) + 1);
-    return { version: 1, seen: { time: new Date(time).toISOString(), print: quickHash(note.content) }, entries };
+    return { version: 1, seen: { time: new Date(time).toISOString(), print: quickHash(note.content), about: aboutOf(note.content) }, entries };
   }
   /** Entries are kept here at once and written soon; other apps' entries are merged by the file layer. */
   addGrowth(note, entries) {
@@ -217,12 +217,12 @@ export class NoteStore {
   growthWaiting() { return this.notes.filter(note => !note.deleted && this.record(note).growthDirty && this.record(note).growth); }
   /** The note goes away, but not what could not be saved for it: that stays in the journal until the note is back. */
   keepGrowth(note) { const record = this.record(note); if (record.growthDirty && this.growthOf(note).length) { this.kept.push({ path: note.path, growth: record.growth }); record.growthDirty = false; this.settleJournal(); } }
-  /** Entries from the journal go back to their note, under whatever name it is now. `named`: the old name is enough. Returns how many were missing. */
-  returnGrowth({ named = false } = {}) {
+  /** Entries from the journal go back to their note, under whatever name it is now. The old name counts only if the text fits, too. Returns how many were missing. */
+  returnGrowth() {
     const notes = this.notes.filter(note => !note.deleted && !note.readonly), left = []; let count = 0;
     for (const entry of this.kept) {
       const growth = entry.growth && readGrowth(entry.growth); if (!growth) { left.push(entry); continue; }
-      const same = notes.find(note => note.path === entry.path), found = notes.filter(note => this.belongs(note, growth)), note = found.includes(same) ? same : found.length === 1 ? found[0] : named && same && !this.becameOther(same, growth) ? same : null;
+      const same = notes.find(note => note.path === entry.path), found = notes.filter(note => this.belongs(note, growth)), note = found.includes(same) ? same : found.length === 1 ? found[0] : same && !found.length && (isAbout(growth.seen.about, same.content) || mayBelong(growth, same.content, this.marksOf(same).origins)) ? same : null;
       // A file that waits for its note and has all of them is enough.
       if (!note) { if (!this.lostGrowth.some(lost => holds(lost.growth, { ...growth, seen: lost.growth.seen }))) left.push(entry); continue; }
       const record = this.record(note), before = this.growthOf(note).length; record.growth = mergeGrowth(record.growth, growth); record.growthDirty = true; count += this.growthOf(note).length - before;
@@ -233,15 +233,19 @@ export class NoteStore {
   /** The text by which a file finds its note again has to be the present one. */
   refreshGrowth() { for (const note of this.notes) { const record = this.record(note); if (record.growth && !note.deleted && !note.readonly && record.growth.seen?.print !== quickHash(note.content)) { record.growth = mergeGrowth(record.growth, this.growthValue(note)); record.growthDirty = true; } } if (this.notes.some(note => this.record(note).growthDirty)) void this.enqueue(() => this.saveAllGrowth()); }
   belongs(note, growth) { return belongs(growth, note.content, this.marksOf(note).origins); }
-  /** The record of who wrote it still holds the text that the entries are about, and the note is about something else now. */
-  becameOther(note, growth) { const { stored } = this.record(note); return Boolean(stored?.text) && growth.seen?.print !== quickHash(note.content) && growth.seen?.print === quickHash(stored.text) && isOther(stored.text, note.content); }
-  /** Files that became another note while no app was open. */
+  /** Is the note about something else now than the entries? The record of who wrote it may still hold the text they are about, and the entries have some of it. */
+  becameOther(note, growth) {
+    const { print, about } = growth.seen, { old } = this.record(note); if (print === quickHash(note.content)) return false;
+    const text = old && print === quickHash(old) ? old : about; return typeof text === 'string' && isOther(text, note.content);
+  }
+  /** Files that became another note while no app was open. Before anything is added to what they hold: that would change what was seen last. */
   async checkGrowth() {
     if (!this.bridge.asideGrowth) return; // In the browser nobody else writes the notes.
     for (const note of this.notes) {
       const record = this.record(note), { growth } = record; if (note.deleted || note.readonly || !growth || !this.becameOther(note, growth)) continue;
       const name = await this.bridge.asideGrowth(note.path).catch(() => null); if (name) { this.lostGrowth.push({ name, growth }); record.growth = null; }
     }
+    for (const record of this.records.values()) record.old = null;
   }
   /** Files whose note was renamed while no app was open. Only when it can be one note alone. */
   async findGrowth(notes = this.notes.filter(note => !note.deleted && !note.readonly && !this.record(note).growth)) {
@@ -441,7 +445,7 @@ export class NoteStore {
         this.on.notice(`“${note.title}” 파일이 사라져서 다시 만들었습니다.`); this.on.list();
         return;
       }
-      note.created = result.created ?? note.created; record.links = []; record.recent.push({ text: record.base, at: this.now() });
+      note.created = result.created ?? note.created; record.links = []; record.recent.push({ text: record.base, at: this.now(), saved: result.updated });
       this.replaced(record); record.base = text; record.hash = result.hash; record.seq = result.seq ?? record.seq; record.stored = {};
       if (result.record) { this.absorbRecord(note, result.record); if (record.marks === marks) record.savedMarks = null; } else if (this.recordResult(note, result)) record.savedMarks = marks;
     }
@@ -483,8 +487,8 @@ export class NoteStore {
       this.on.text(note, theirs);
       return;
     }
-    let ancestor = null;
-    if (record.recent.length && (file.earlier || record.past.includes(file.hash))) {
+    let ancestor = null; const back = record.recent.length && (file.earlier || record.past.includes(file.hash));
+    if (back) {
       // Exactly an earlier version: somebody went back to it on purpose. It wins, ours is kept next to it.
       if (late) { await this.keepCopy(note, theirs); return; }
       await this.keepCopy(note, note.content, 'back'); ancestor = record.base;
@@ -492,6 +496,8 @@ export class NoteStore {
     // Whoever wrote into the replaced file cannot have seen the save that replaced it.
     if (late && !record.recent.length) { await this.keepCopy(note, theirs); return; }
     ancestor ??= [...record.recent.map(item => item.text), ...(late ? [] : [record.base])].reduce((best, text) => { const away = distance(text, theirs); return !best || away < best.away ? { text, away } : best; }, null).text;
+    // Older than our last save and closest to it: put back from somewhere, by somebody who cannot have seen what it takes out.
+    if (!late && !back && ancestor === record.base && file.updated < record.recent.at(-1)?.saved && removes(record.base, theirs)) await this.keepCopy(note, note.content, 'back');
     let merged = merge3(ancestor, note.content, theirs);
     // Repeating our last edit on their text must not take anything out of it silently.
     if ((merged.conflict && !(late && alreadyIn(ancestor, note.content, theirs))) || (ancestor !== record.base && removes(theirs, merged.text))) {

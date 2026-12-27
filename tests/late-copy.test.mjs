@@ -41,7 +41,7 @@ test('디스크가 가득 차서 버전을 남기지 못하면 빈 파일도 남
 });
 
 // ── What is no text ────────────────────────────────────────────────────────
-const KOREAN = Buffer.from([0xc7, 0xd1, 0xb1, 0xdb]), OURS = '내 글 하나\n\n내 글 둘\n', NO_TEXT = [['UTF-8이 아닌 글', KOREAN], ['BOM뿐인 빈 글', Buffer.from('\ufeff')], ['20MB가 넘는 글', Buffer.alloc(20 * 1024 * 1024 + 1, 97)]];
+const KOREAN = Buffer.from([0xc7, 0xd1, 0xb1, 0xdb]), OURS = '내 글 하나\n\n내 글 둘\n', NO_TEXT = [['UTF-8이 아닌 글', KOREAN], ['BOM뿐인 빈 글', Buffer.from('\ufeff')], ['NUL뿐인 내용', Buffer.alloc(200)], ['BOM 없는 UTF-16 글', Buffer.from('my text one\nx', 'utf16le')], ['20MB가 넘는 글', Buffer.alloc(20 * 1024 * 1024 + 1, 97)]];
 const lateFiles = root => fs.readdirSync(path.join(root, '.folio/history'), { recursive: true }).map(String).filter(name => path.basename(name).normalize('NFC').startsWith('늦은 쓰기')).map(name => fs.readFileSync(path.join(root, '.folio/history', name)));
 const bytesInto = (fd, bytes) => { fs.ftruncateSync(fd); fs.writeSync(fd, bytes, 0, bytes.length, 0); };
 /** Each reading of the replaced file goes wrong; every other file is read as usual. */
@@ -77,4 +77,10 @@ for (const [name, part] of [['0바이트', 0], ['앞부분', Buffer.byteLength('
   fs.readFileSync = (name, ...rest) => { const found = readFileSync(name, ...rest); return Buffer.isBuffer(found) && fs.statSync(name).ino === ino ? found.subarray(0, part) : found; }; t.after(() => { fs.readFileSync = readFileSync; }); // As iCloud has done.
   const { hash } = vault.read('가.md'); assert.throws(() => vault.save('가.md', '새 글\n', hash)); fs.readFileSync = readFileSync;
   assert.equal(fs.readFileSync(file, 'utf8'), OURS); assert.equal(fs.statSync(file).ino, ino); assert.deepEqual(fs.readdirSync(path.join(root, '.folio/tmp')), []);
+});
+test('folio 명령이 쓴 직후 노트가 옮겨지면, 합치지 못한 늦은 글이 어디에 있는지 알린다', async t => {
+  const root = tempFolder(t), file = path.join(root, '가.md'), late = '늦은 글\n' + OURS; fs.mkdirSync(path.join(root, '.folio')); fs.writeFileSync(path.join(root, '.folio/opened'), ''); fs.writeFileSync(file, OURS); const fd = fs.openSync(file, 'r+'); t.after(() => fs.closeSync(fd));
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../cli/folio.js', import.meta.url)), 'append', '가', '--agent', 'claude', '--json'], { cwd: root, env: { ...process.env, FOLIO_SETTLE_MS: '700' } }); let out = ''; child.stdout.on('data', data => { out += data; }); child.stdin.end('에이전트 글');
+  const ended = new Promise(done => child.on('close', done)); assert.ok(await until(() => fs.readFileSync(file, 'utf8').includes('에이전트 글'))); bytesInto(fd, Buffer.from(late)); fs.renameSync(file, path.join(root, '나.md')); assert.equal(await ended, 8, out);
+  const { warnings } = JSON.parse(out); assert.equal(warnings.length, 1); const place = warnings[0].match(/\.folio\/history\/.*?\.md/)[0]; assert.equal(fs.readFileSync(path.join(root, place), 'utf8'), late);
 });

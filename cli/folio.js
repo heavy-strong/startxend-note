@@ -33,7 +33,8 @@ ${NOT_MINE}
 
 종료 코드: 0 성공, 1 오류, 2 잘못된 사용, 3 쓸 수 없는 폴더나 경로, 4 노트나 글을 찾지 못함,
 5 AI가 쓴 기록이 없는 글이라서 거절, 6 저장하지 않은 글이 있어 쓰지 않음, 7 같은 이름의 노트가 있음,
-8 썼지만 남지 않았거나 확인하지 못함(다시 쓰기 전에 읽어 보세요), 9 읽을 수 없는 노트나 기록`;
+8 썼지만 남지 않았거나 확인하지 못함(다시 쓰기 전에 읽어 보세요), 9 읽을 수 없는 노트나 기록
+warnings(--json이 아니면 표준 오류)가 있으면 성공이어도 사람에게 그대로 전하세요`;
 const LIMIT = 20 * 1024 * 1024, RESTING = 60_000;
 const OPTIONS = { read: ['kinds'], search: ['kind', 'limit'], status: [], create: ['agent', 'model', 'text'], append: ['agent', 'model', 'text', 'heading'], replace: ['agent', 'model', 'text', 'passage', 'propose', 'replace-owner-text'] };
 const usage = message => new Refused('usage', message);
