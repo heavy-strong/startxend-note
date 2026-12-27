@@ -51,6 +51,7 @@ mark{background:#ffe9a8;color:#28342f;border-radius:2px}
 #note-tags{display:flex;flex:1;flex-wrap:wrap;gap:6px;align-items:center;max-height:56px;overflow:auto}
 #note-tags small{margin:0}
 #note-lock{background:#fff4dc;color:#7a5411;font-size:12px;padding:10px 30px}
+#note-lock button{border:1px solid currentColor;border-radius:7px;background:none;color:inherit;font-size:12px;padding:3px 10px;margin-left:10px}#editor-dialog[data-away] :is(#growth-bar,#origin-bar,.editor-tools,#note-graph){visibility:hidden}#editor-dialog[data-away] .writing-area>*{visibility:hidden}.note-card .away,.search-result .away{color:var(--muted);font-style:italic}#search-away{margin:0;padding:8px 20px;color:var(--muted);font-size:11px}
 body.dark #note-lock{background:#3b321d;color:#eed49a}
 #vault-dialog{width:460px}
 #vault-dialog>p{font-size:12px;line-height:1.7}

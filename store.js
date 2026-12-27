@@ -5,7 +5,7 @@ import { alreadyIn, changesBetween, distance, merge3 } from './shared/merge.js';
 import { holds, mergeGrowth, quickHash, readGrowth, seenAt } from './shared/growth.js';
 import { invalidTitle, pathKey } from './shared/names.js';
 import { aboutOf, belongs, isAbout, isOther, mayBelong } from './growth.js';
-import { applied, carried, fileIndex, leadsTo, linksOf, pending, pointsToFiles, retarget, stillRight, undone, fits } from './links.js';
+import { applied, carried, fileIndex, followNote, leadsTo, linksOf, pending, pointsToFiles, retarget, stillRight, undone, fits } from './links.js';
 import { buildIndex } from './notes.js';
 
 const SAVE_DELAY = 400, MAX_DELAY = 2000, RETRY = 5000, RECORD_RETRY = 30_000;
@@ -14,6 +14,10 @@ export const BUSY = 6000;   // Obsidian saves about every 2 s while typing; thre
 const TYPING = 3000;
 const PATIENCE = 8000;       // How long closing waits for another program to save its text.
 const EMPTY_WAIT = 3000;    // An emptied file is usually filled again well before this.
+const LACKING = 5000, LACK_AGAIN = 60_000, LACK_TRIES = 3; // A file that has to come from iCloud before it can be saved: how often to look, and to ask for it.
+const BRING = 3000, BRING_ONE = 30_000; // How long a rename waits for all notes, and moving one to the trash for that one.
+export const NOT_HERE = '아직 iCloud에서 받지 못한 노트입니다. 다 받은 뒤 다시 시도해 주세요.';
+const wait = ms => new Promise(resolve => { setTimeout(resolve, ms).unref?.(); });
 const nfc = path => path.normalize('NFC');
 /** By this a note is known again under another name: saving, renaming and editing keep it. */
 const time = value => typeof value === 'string' ? Date.parse(value) : value, isSame = (a, b) => Math.abs(time(a.created) - time(b.created)) < 0.005; // milliseconds; a file keeps microseconds
@@ -31,28 +35,34 @@ export class NoteStore {
    * `on.text(note, text)` – a note changed from outside; `on.list()` – notes came or went;
    * `on.links(note, changes)` – addresses in it follow a note that was renamed or moved;
    * `on.marks(note)` – only the authorship changed; `on.status(kind, error)`; `on.notice(message)`;
+   * `on.away(notes)` – their text came, or could not be brought here; `on.lack(note)` – saving it waits for its file, or not any more;
    * `on.settled(note)` – false while the page cannot take a change to the properties.
    */
   constructor(bridge, on = {}, { now = Date.now, journal = null } = {}) {
     this.bridge = bridge; this.now = now; this.journal = journal;
-    this.on = { text() {}, links() {}, marks() {}, growth() {}, settled: () => true, list() {}, status() {}, notice() {}, ...on };
+    this.on = { text() {}, links() {}, marks() {}, growth() {}, settled: () => true, list() {}, status() {}, notice() {}, away() {}, lack() {}, ...on };
     this.notes = []; this.folders = []; this.records = new Map(); this.queue = Promise.resolve(); this.count = 0;
     this.listed = false; this.moves = 0; // Is there a list of links that are not in the files yet? How many renames wait in the queue?
     this.items = new WeakMap(); // for each list of new addresses, what stands about it in `.folio/links.json`
     this.kept = []; // journal entries that could not be brought back yet
     this.patience = PATIENCE;
     this.recordRetry = RECORD_RETRY; this.recordTimer = null; // records that could not be written
+    this.later = []; this.renames = []; this.unread = []; this.bringing = BRING; // for notes that are not here yet: links to finish, renames to follow; folders that did not answer
     this.missed = []; this.retry = RETRY; // reports from outside that could not be taken in yet
-    bridge.onChange(change => this.enqueue(() => this.external(change)).catch(error => this.on.status('error', error)));
+    // Reports of a folder that was open before are not about these notes. Those that come before the list wait for it.
+    this.early = []; bridge.onChange(change => this.root === undefined ? this.early.push(change) : this.report(change));
   }
   enqueue(work) { const run = this.queue.then(work); this.queue = run.catch(() => {}); return run; }
+  report(change) { if (change.root === undefined || change.root === this.root) this.enqueue(() => this.external(change)).catch(error => this.on.status('error', error)); }
   record(note) { return this.records.get(note.id); }
+  /** Notes whose text is not here: it can only be said that they are there. */
+  away() { return this.notes.filter(note => note.away && !note.deleted); }
 
   add(file, { deleted = false } = {}) {
-    const note = { id: deleted ? file.id : 'n' + ++this.count, path: file.path, title: file.title, folder: file.folder, content: file.text, tags: [], star: false, created: file.created, updated: deleted ? file.deletedAt : file.updated, deleted, readonly: file.readonly };
+    const note = { id: deleted ? file.id : 'n' + ++this.count, path: file.path, title: file.title, folder: file.folder, content: file.text, tags: [], star: false, created: file.created, updated: deleted ? file.deletedAt : file.updated, deleted, readonly: file.readonly, away: file.away ?? '', reason: '' };
     this.notes.push(note);
     // `base` is the text on disk as we last saw it; `recent` holds what our own saves replaced; `past` the hashes of all earlier versions.
-    this.records.set(note.id, { hash: file.hash, base: file.text, format: file.format, seq: file.seq ?? 0, recent: [], past: [], emptied: null, before: null, links: [], typedAt: 0, externalAt: 0, growth: file.growth ?? null, growthDirty: false, old: file.record?.text, stored: file.record, first: file.first, marks: null, savedMarks: null });
+    this.records.set(note.id, { hash: file.hash, base: file.text, format: file.format, seq: file.seq ?? 0, recent: [], past: [], emptied: null, before: null, links: [], typedAt: 0, externalAt: 0, growth: file.growth ?? null, growthDirty: false, old: file.record?.text, stored: file.record, first: file.first, marks: null, savedMarks: null, waiting: Boolean(file.recordAway), lacking: '', lackedAt: 0, lackTries: 0 });
     return note;
   }
   /** A note we just wrote together with its record. */
@@ -60,21 +70,27 @@ export class NoteStore {
   async load() {
     const vault = await this.bridge.open();
     this.lostGrowth = vault.lostGrowth ?? [];
-    this.root = vault.root; this.name = vault.name; this.folders = vault.folders;
-    this.notes = []; this.kept = []; this.missed = []; this.records.clear();
+    this.root = vault.root; this.name = vault.name; this.folders = vault.folders; this.unread = vault.unread ?? [];
+    this.notes = []; this.kept = []; this.missed = []; this.later = []; this.renames = []; this.records.clear();
     const starred = new Set(vault.starred.map(pathKey));
     for (const file of vault.notes) this.add(file).star = starred.has(pathKey(file.path));
     for (const item of vault.trash) this.add(item, { deleted: true });
-    const list = Array.isArray(vault.links) && vault.links.every(isPending) ? vault.links : [];
+    for (const file of vault.notes) this.takeCopies(file);
+    let list = Array.isArray(vault.links) && vault.links.every(isPending) ? vault.links : [];
+    this.later = list.filter(({ path }) => this.byPath(path)?.away); list = list.filter(item => !this.later.includes(item));
     this.finishLinks(list); // First: a draft with the same new addresses is no conflict then.
     const count = await this.recover(); if (list.length) await this.enqueue(() => this.saveDirty()).catch(() => {});
-    this.tellLinks([...this.drafted, ...list.filter(({ path }) => !this.drafted.some(item => item.path === path))]); await this.bridge.linked?.([]); // Tried once. What was not possible now is not tried again later, when nobody remembers it.
-    const aside = await this.checkGrowth(); const back = this.returnGrowth(), lost = this.kept.filter(entry => entry.growth && !entry.told); await this.findGrowth(); this.refreshGrowth();
+    this.tellLinks([...this.drafted, ...list.filter(({ path }) => !this.drafted.some(item => item.path === path))]); await this.bridge.linked?.(this.later); this.listed = this.later.length > 0; // Tried once. What was not possible now is not tried again later, when nobody remembers it.
+    const aside = await this.checkGrowth(); const back = this.returnGrowth(), lost = this.kept.filter(entry => entry.growth && !entry.told && !this.isUnread(entry.path)); await this.findGrowth(); this.refreshGrowth();
     this.tellAside(aside.filter(({ name }) => this.lostGrowth.some(lost => lost.name === name)));
     if (back) this.on.notice(`지난번에 저장하지 못한 생각 기록 ${back}개를 복구했습니다.`);
     if (lost.length) { for (const entry of lost) entry.told = true; this.settleJournal(); this.on.notice(`지난번에 저장하지 못한 생각 기록의 노트를 찾지 못했습니다: ${lost.map(({ path }) => `“${split(path)[1]}”`).join(', ')}. 기록은 임시로 보관하며, 노트가 돌아오면 다시 연결합니다.`); }
+    if (this.unread.length) this.on.notice(`응답하지 않는 폴더가 있어서 그 안의 노트를 표시하지 못했습니다: ${this.unread.slice(0, 5).map(folder => `“${folder.slice(0, -1)}”`).join(', ')}${this.unread.length > 5 ? ` 외 ${this.unread.length - 5}개` : ''}`);
+    for (const change of this.early.splice(0)) this.report(change);
     return count;
   }
+  /** Is there perhaps a note at this path whose text we do not have? */
+  isUnread(path) { return Boolean(this.byPath(path)?.away) || this.unread.some(folder => path.startsWith(folder)); }
   /** Finds the notes that links led to, among the notes as they are now. Of notes made at the same moment none is certain. */
   places() {
     const notes = this.notes.filter(note => !note.deleted), times = notes.map(note => time(note.created)), at = new Map(notes.map(note => [nfc(note.path), note]));
@@ -108,10 +124,10 @@ export class NoteStore {
   /** For each note with new addresses that are not in its file: which text it had, and the changes to it. `next` has what is about to change, and `moved` will be at `path`. */
   linkList(next = new Map(), moved = null, path = null) {
     const place = note => note === moved ? path : note.path ?? ''; // A file has no path here: at the next start nobody knows where it is.
-    return this.notes.filter(note => !note.deleted).map(note => [note, next.get(note) ?? { content: note.content, links: this.record(note).links }]).filter(([, { links }]) => links.length).map(([note, { content, links }]) => {
+    return [...this.later, ...this.notes.filter(note => !note.deleted).map(note => [note, next.get(note) ?? { content: note.content, links: this.record(note).links }]).filter(([, { links }]) => links.length).map(([note, { content, links }]) => {
       let item = this.items.get(links); if (!item) { const { plain, changes } = undone(content, links); this.items.set(links, item = { print: quickHash(plain), changes }); }
       return { path: place(note), print: item.print, changes: item.changes.map(change => ({ ...change, goal: { path: place(change.goal), created: change.goal.created } })) };
-    });
+    })];
   }
   async keepList() { const list = this.linkList(); await this.bridge.linked?.(list); this.listed = list.length > 0; }
   /** New addresses in a note, all at once. They are as much 내 글 as the old ones were. */
@@ -121,10 +137,11 @@ export class NoteStore {
   /** Any other new text. */
   write(note, text) { const record = this.record(note); if (record.links.length) record.links = carried(record.links, changesBetween(note.content, text)); note.content = text; }
   /** Edits that a crash or a failed save kept from the disk. */
-  async recover() {
+  async recover(entries = this.journal?.read(this.root) ?? [], save = () => this.enqueue(() => this.saveDirty())) {
     let count = 0;
     let hashes = null, places = null; this.drafted = [];
-    for (const entry of this.journal?.read(this.root) ?? []) {
+    for (const entry of entries) {
+      if (!entry.growth && this.isUnread(entry.path)) { this.kept.push(entry); continue; } // Until its text is here, see `arrived`.
       if (entry.growth) { this.kept.push(entry); continue; } // After the texts, see `load`.
       if (entry.hash) {
         // Only the record was missing. The note may have another name now, and another one its old name.
@@ -163,7 +180,7 @@ export class NoteStore {
       } catch (error) { this.kept.push(entry); this.on.status('error', error); }
     }
     // A note that still cannot be written stays unsaved and is tried again; the others must open.
-    if (count) await this.enqueue(() => this.saveDirty()).catch(() => {});
+    if (count) await save().catch(() => {});
     else this.settleJournal();
     return count;
   }
@@ -242,13 +259,13 @@ export class NoteStore {
     const text = old && print === quickHash(old) ? old : about; return typeof text === 'string' && isOther(text, note.content);
   }
   /** Files that became another note while no app was open. Before anything is added to what they hold: that would change what was seen last. */
-  async checkGrowth() {
+  async checkGrowth(notes = this.notes) {
     const aside = []; if (!this.bridge.asideGrowth) return aside; // In the browser nobody else writes the notes.
-    for (const note of this.notes) {
+    for (const note of notes) {
       const record = this.record(note), { growth } = record; if (note.deleted || note.readonly || !growth || !this.becameOther(note, growth)) continue;
       const name = await this.bridge.asideGrowth(note.path).catch(() => null); if (name) { this.lostGrowth.push({ name, growth }); record.growth = null; aside.push({ title: note.title, name }); }
     }
-    for (const record of this.records.values()) record.old = null; return aside;
+    for (const note of notes) if (!note.away) this.record(note).old = null; return aside;
   }
   /** Said once: at the next start the file no longer has the name of the note. */
   tellAside(list) { if (list.length) this.on.notice(`노트의 글이 전과 많이 달라서 생각 기록을 연결하지 않았습니다: ${list.map(({ title, name }) => `“${title}”(.folio/growth/${name})`).join(', ')}. 기록은 그 파일에 남아 있고, 전의 글이 돌아오면 다시 연결합니다.`); }
@@ -257,6 +274,9 @@ export class NoteStore {
     const left = [];
     for (const lost of this.lostGrowth) {
       const found = notes.filter(note => this.belongs(note, lost.growth)), exact = found.filter(note => quickHash(note.content) === lost.growth.seen?.print), note = exact.length === 1 ? exact[0] : found.length === 1 ? found[0] : null;
+      // `회의 2.json` beside `회의.json`: iCloud keeps both when two Macs wrote. The entries belong together if they are about this note.
+      const beside = !note && / \d+\.json$/.test(lost.name) && this.exactly(lost.name.replace(/ \d+\.json$/, '.md')), own = beside && !beside.readonly && this.belongs(beside, lost.growth) ? beside : null;
+      if (own) { const done = await this.bridge.adoptGrowth(lost.name, own.path).catch(() => null); if (done?.growth) this.record(own).growth = mergeGrowth(this.record(own).growth, done.growth); else left.push(lost); continue; }
       const result = note && !this.record(note).growth ? await this.bridge.adoptGrowth(lost.name, note.path).catch(() => null) : null;
       if (result?.growth) this.record(note).growth = result.growth; else left.push(lost);
     }
@@ -280,6 +300,7 @@ export class NoteStore {
   }
   /** Another writer's record for a note. */
   absorbRecord(note, stored) {
+    this.record(note).waiting = false;
     const record = this.record(note), ours = this.marksOf(note), found = absorbed(ours, note.content, stored); if (!found) return;
     const { marks, ahead, write } = found; record.stored = {}; record.ahead = ahead;
     if (marks !== ours) this.setMarks(note, marks);
@@ -290,7 +311,7 @@ export class NoteStore {
   confirm(notes, { claimed = false } = {}) {
     const time = new Date(this.now()).toISOString(), done = [];
     for (const note of notes) {
-      if (note.deleted || note.readonly) continue;
+      if (note.deleted || note.readonly || this.record(note).waiting) continue; // While the record is not here, AI text can look like 출처 모름.
       const marks = this.marksOf(note), { pieces, origins } = confirmation(marks, 0, note.content.length, time, { claimed });
       if (!pieces.length) continue;
       this.setMarks(note, { runs: paint(marks.runs, pieces), origins: { ...marks.origins, ...origins } });
@@ -312,6 +333,7 @@ export class NoteStore {
   }
   /** Other apps see the kind of the whole note in its properties. Only for a note that is being saved anyway. */
   updateProperty(note) {
+    if (this.record(note).waiting) return;
     const marks = this.marksOf(note), change = propertyChange(note.content, marks.runs);
     if (!change || !this.on.settled(note)) return;
     const { from, to, insert } = change;
@@ -369,6 +391,7 @@ export class NoteStore {
     for (const end = this.now() + this.patience; ;) {
       this.stopTimers();
       if (!await this.enqueue(() => this.saveDirty())) { this.refreshGrowth(); return this.enqueue(() => {}); } // Saving may have added a property.
+      const lacking = this.lacking(); if (lacking.length && (this.now() > end || lacking.every(note => this.record(note).lacking === 'failed'))) throw Object.assign(new Error(`iCloud에서 “${lacking[0].title}”${lacking.length > 1 ? ` 외 ${lacking.length - 1}개` : ''} 파일을 받지 못해 아직 저장하지 못했습니다.`), { lacking: true });
       if (this.now() > end) throw new Error('다른 앱에 저장하지 않은 글이 있어 기다리는 노트가 있습니다. 그 앱에서 입력을 멈춘 뒤 다시 시도해 주세요.');
       await new Promise(resolve => setTimeout(resolve, 100));
     }
@@ -378,7 +401,8 @@ export class NoteStore {
    * the journal then, as unsaved text is. `kept`: that is good enough.
    */
   async leave({ kept = false } = {}) {
-    await this.flush(); const waiting = this.growthWaiting(); if (!waiting.length) return;
+    try { await this.flush(); } catch (error) { if (!error.lacking) throw error; this.writeJournal(); if (this.unprotected) throw new Error(`${error.message} 임시 보관도 하지 못했습니다. 저장될 때까지 창을 닫지 마세요.`); if (!kept) throw error; } // The text is in the journal, and is merged when the folder is opened again.
+    const waiting = this.growthWaiting(); if (!waiting.length) return;
     this.writeJournal(); if (kept && this.growthKept) return;
     throw new Error(`“${waiting[0].title}”${waiting.length > 1 ? ` 외 ${waiting.length - 1}개` : ''}의 생각 기록: ${this.growthError ?? '아직 저장하지 못했습니다.'}${this.growthKept ? '' : ' 임시 보관도 하지 못했습니다. 저장될 때까지 창을 닫지 마세요.'}`);
   }
@@ -389,7 +413,7 @@ export class NoteStore {
       this.writeJournal(); if (dirty.includes(moving)) dirty.unshift(...dirty.splice(dirty.indexOf(moving), 1));
       for (const note of dirty) if (moving && this.moves) return this.schedule(0); else try { if (await this.saveNote(note) === 'busy') waiting.add(note); } catch (error) { failed.set(note, error); }
     }
-    if (!failed.size && waiting.size) { this.writeJournal(); this.stopTimers(); this.timer = setTimeout(() => this.schedule(0), 300); return waiting.size; }
+    if (!failed.size && waiting.size) { this.writeJournal(); this.stopTimers(); this.timer = setTimeout(() => this.schedule(0), this.lacking().length === waiting.size ? LACKING : 300); if (this.lacking().length) this.on.status('waiting'); return waiting.size; }
     if (!failed.size && this.listed) await this.keepList();
     if (!failed.size) { this.settleJournal(); this.on.status('saved'); return 0; }
     this.writeJournal();
@@ -397,6 +421,28 @@ export class NoteStore {
     const error = new Error(`“${note.title}”${failed.size > 1 ? ` 외 ${failed.size - 1}개` : ''}: ${cause.message}${this.unprotected ? ' 임시 보관도 하지 못했습니다. 저장될 때까지 창을 닫지 마세요.' : ''}`, { cause });
     this.on.status('error', error); this.stopTimers(); this.timer = setTimeout(() => this.schedule(0), RETRY); throw error;
   }
+  /** Notes with unsaved text whose file has lost its content on this Mac. It has to be here first: another Mac may have changed it. */
+  lacking() { return this.notes.filter(note => this.record(note).lacking && this.isDirty(note)); }
+  /** Ask for the file, beside the queue, so that the other notes are saved meanwhile. The text stays in the editor and in the journal. */
+  lack(note) {
+    const record = this.record(note); if (record.lacking === 'fetching') return;
+    record.lacking = 'fetching'; record.lackedAt = this.now(); record.lackTries++;
+    void this.bridge.fetch(note.path).catch(error => ({ ok: false, reason: String(error?.message ?? error) })).then(({ ok }) => {
+      if (this.records.get(note.id) !== record) return;
+      if (ok) { record.lacking = ''; this.schedule(0); this.on.lack(note); return; }
+      if (record.lacking !== 'failed' && !record.lackTold) { record.lackTold = true; this.on.notice(`iCloud에서 “${note.title}” 파일을 받지 못해 저장을 기다리고 있습니다. 쓴 글은 ${this.unprotected ? '이 창에만 있으니 저장될 때까지 닫지 마세요.' : '임시로 보관했습니다.'}`); }
+      record.lacking = 'failed'; record.lackedAt = this.now(); this.on.lack(note);
+    });
+    this.on.lack(note);
+  }
+  /** The person asks for a note again. */
+  async bring(note) {
+    const record = this.record(note); if (note.away) { note.away = 'fetching'; note.reason = ''; this.on.away([note]); }
+    if (record.lacking) { record.lacking = ''; record.lackTries = 0; this.schedule(0); return; }
+    const { ok, reason } = await this.bridge.fetch(note.path); if (!ok && note.away) { note.away = 'failed'; note.reason = reason; this.on.away([note]); }
+  }
+  /** Why a note could not be saved right now. */
+  held(note) { return new Error(this.record(note).lacking ? 'iCloud에서 이 노트의 파일을 받지 못했습니다. 잠시 후 다시 시도해 주세요.' : '다른 앱에 저장하지 않은 글이 있는 노트입니다. 잠시 후 다시 시도해 주세요.'); }
   /**
    * Remember outside the files what is not in them yet: first the text, then the records, of which the text is
    * already saved. Synchronous, so it also works while the page closes.
@@ -435,8 +481,11 @@ export class NoteStore {
       }
       this.updateProperty(note);
       const text = note.content, marks = this.marksOf(note);
+      if (record.lacking === 'fetching' || (record.lacking && (this.now() - record.lackedAt < LACK_AGAIN || record.lackTries >= LACK_TRIES) && record.lackedText === text)) return 'busy';
       const result = await this.bridge.save(note.path, text, record.hash, toRecord(marks, text));
-      if (result.busy) return 'busy';
+      if (result.away) { record.lackedText = text; this.lack(note); }
+      if (result.busy || result.away) return 'busy';
+      if (record.lacking || record.lackTold) { record.lacking = ''; record.lackTries = 0; record.lackTold = false; this.on.lack(note); }
       if (result.conflict) {
         await this.absorb(note, result.file);
         const state = record.emptied; // Give whoever is writing the file time to finish.
@@ -464,7 +513,7 @@ export class NoteStore {
    * `late` means the text never reached the current file and only exists here.
    */
   async absorb(note, file, { late = false } = {}) {
-    const record = this.record(note), theirs = file.text;
+    const record = this.record(note), theirs = file.text; if (note.away || file.away) return; // What there is of it comes with `arrived`.
     if (late && file.readonly) return; // `told` says where it is.
     if (!late) {
       // Reported before our last save, which has already taken it in.
@@ -573,11 +622,39 @@ export class NoteStore {
     for (const { file, late, note } of list) if (!note || this.notes.includes(note)) await this.take(file, { late, note });
     if (list.length && !this.missed.length) { this.on.list(); if (!this.hasUnsaved()) this.on.status('saved'); }
   }
-  async external({ changed = [], added = [], removed = [], renamed = [], late = [], folders = null, records = [], growth = [], lostGrowth = null }) {
+  /** Records that iCloud put beside ours, from another Mac. */
+  takeCopies(file) { const note = file.copies && this.exactly(file.path); if (note && !note.readonly) for (const record of file.copies) this.absorbRecord(note, record); }
+  /** The texts of these notes are here now. They become ordinary notes, with everything that has waited for them. */
+  async arrived(files) {
+    const came = [];
+    for (const file of files) {
+      const note = this.byPath(file.path); if (!note?.away) continue; const record = this.record(note), growth = record.growth && file.growth ? mergeGrowth(record.growth, file.growth) : file.growth ?? record.growth;
+      Object.assign(note, { content: file.text, readonly: file.readonly, away: '', reason: '', created: file.created, updated: file.updated });
+      Object.assign(record, { hash: file.hash, base: file.text, format: file.format, seq: file.seq ?? record.seq, growth, old: file.record?.text, stored: file.record, first: file.first, waiting: Boolean(file.recordAway), marks: null, savedMarks: null });
+      this.takeCopies(file); came.push(note);
+    }
+    if (!came.length) return;
+    const has = path => came.includes(this.byPath(path)), links = this.later.filter(({ path }) => has(path)); if (links.length) { this.later = this.later.filter(item => !links.includes(item)); this.finishLinks(links); this.tellLinks(links); }
+    // Links in them still have the old name of what was renamed meanwhile.
+    if (this.renames.length) { const live = this.notes.filter(note => !note.deleted); for (const { note, old } of this.renames) if (live.includes(note)) for (const { note: item, changes } of followNote(live, note, old).changed) if (came.includes(item)) this.relink(item, changes); if (!this.away().length) this.renames = []; }
+    const entries = this.kept.filter(entry => !entry.growth && (has(entry.path) || (entry.hash && !this.isUnread(entry.path))));
+    if (entries.length) { this.kept = this.kept.filter(entry => !entries.includes(entry)); const count = await this.recover(entries, () => this.saveDirty()); if (count) this.on.notice(`저장이 끝나지 않았던 노트 ${count}개를 복구했습니다.`); }
+    if (this.kept.some(entry => entry.growth) && this.returnGrowth()) await this.saveAllGrowth();
+    this.tellAside(await this.checkGrowth(came)); if (this.lostGrowth.length) await this.findGrowth(came.filter(note => !note.readonly && !this.record(note).growth));
+    for (const note of came) this.on.text(note, note.content);
+    if (links.length || this.listed) await this.keepList();
+    this.on.away(came);
+  }
+  async external({ changed = [], added = [], removed = [], renamed = [], late = [], folders = null, records = [], growth = [], lostGrowth = null, away = [], trash = [], starred = null, first = [] }) {
+    if (away.length) { const notes = []; for (const { path, reason } of away) { const note = this.byPath(path); if (note?.away) { note.away = 'failed'; note.reason = reason; notes.push(note); } } this.on.away(notes); }
+    for (const item of trash) { const note = this.notes.find(note => note.deleted && note.id === item.id); if (note) this.forget(note); this.add(item, { deleted: true }); }
+    if (starred) { const keys = new Set(starred.map(pathKey)); let more = false; for (const note of this.notes) if (!note.deleted) { if (keys.has(pathKey(note.path))) note.star = true; else more ||= note.star; } if (more) await this.saveStars(); }
+    for (const path of first) { const note = this.byPath(path), record = note && this.record(note); if (!record || record.stored || record.marks !== record.savedMarks) continue; Object.assign(record, { first: true, marks: null, savedMarks: null }); this.on.marks(note); }
     for (const { from, to } of renamed) { const note = this.byPath(from); if (note) { this.place(note, to); this.on.text(note, note.content); await this.saveGrowth(note); } }
     if (renamed.length) await this.saveStars().catch(error => this.on.status('error', error));
     for (const file of late) { await this.take(file, { late: true }); if (file.told) this.on.notice(file.told); }
-    for (const file of changed) await this.take(file);
+    for (const file of changed) if (!file.arrived) await this.take(file);
+    await this.arrived(changed.filter(file => file.arrived));
     const before = new Set(this.notes);
     for (const file of added) await this.take(file, { added: true });
     if (lostGrowth) {
@@ -597,7 +674,7 @@ export class NoteStore {
     for (const { path, record } of records) { const note = this.byPath(path); if (note && !note.readonly) this.absorbRecord(note, record); }
     for (const { path, growth: value } of growth) { const note = this.byPath(path); if (note && !note.readonly) this.absorbGrowth(note, value); }
     if (folders) this.folders = folders;
-    if (added.length || removed.length || renamed.length || folders) this.on.list();
+    if (added.length || removed.length || renamed.length || folders || trash.length || starred) this.on.list();
   }
   forget(note) { this.notes = this.notes.filter(item => item !== note); this.records.delete(note.id); }
   place(note, path) { note.path = path; [note.folder, note.title] = split(path); }
@@ -614,14 +691,16 @@ export class NoteStore {
   move(note, place) {
     // The caller goes on as soon as everything is right in memory. Writing the other notes comes before any other work on the files.
     this.moves++;
-    return new Promise((resolve, reject) => { this.enqueue(async () => { this.moves--; const done = await this.moveNow(note, place); resolve(done); if (done.changed) { this.stopTimers(); await this.saveDirty({ moving: note }).catch(() => {}); } }).catch(reject); });
+    return new Promise((resolve, reject) => { const ready = this.away().some(item => item.away === 'fetching') ? this.gather() : null, go = () => { this.enqueue(async () => { this.moves--; const done = await this.moveNow(note, place); resolve(done); if (done.changed) { this.stopTimers(); await this.saveDirty({ moving: note }).catch(() => {}); } }).catch(reject); }; if (ready) void ready.then(go); else go(); });
   }
+  /** Give the texts that are on their way a moment, without holding up the queue. One after the other, so that renames keep their order. */
+  gather() { return this.gathering = (this.gathering ?? Promise.resolve()).then(async () => { for (const end = Date.now() + this.bringing; Date.now() < end && this.away().some(note => note.away === 'fetching');) await wait(20); }); }
   async moveNow(note, { title = null, folder = null }) {
     if (title !== null && invalidTitle(title)) throw new Error('제목은 비울 수 없고 \\ / : * ? " < > | 문자를 쓸 수 없습니다.');
     const next = { title: title?.trim().normalize('NFC') ?? note.title, folder: folder ?? note.folder };
     if (next.title === note.title && next.folder === note.folder) return { changed: 0, left: [], unread: false };
-    this.requireFree(note);
-    if (await this.saveNote(note) === 'busy') throw new Error('다른 앱에 저장하지 않은 글이 있는 노트입니다. 잠시 후 다시 시도해 주세요.');
+    if (note.away) throw new Error(NOT_HERE); this.requireFree(note); const old = { title: note.title, folder: note.folder };
+    if (await this.saveNote(note) === 'busy') throw this.held(note);
     await this.saveGrowth(note);
     const live = () => this.notes.filter(item => !item.deleted); let files = null, unread = false;
     if (next.folder !== note.folder && this.bridge.others && pointsToFiles(buildIndex(live()), note)) try { const found = await this.bridge.others(); files = fileIndex(found.files); unread = found.skipped && 'some'; } catch { unread = true; }
@@ -635,23 +714,29 @@ export class NoteStore {
     this.place(note, result.path);
     if (links.changed.length) { for (const { note: item, changes } of links.changed) this.relink(item, changes); } else this.settleJournal();
     if (note.star) await this.saveStars();
+    const away = this.away(); if (away.length) this.renames.push({ note, old });
     this.on.list();
-    return { changed: links.changed.length, left: links.left, unread };
+    return { changed: links.changed.length, left: links.left, unread, ...(away.length && { away }) };
   }
   mkdir(folder) { return this.enqueue(async () => { await this.bridge.mkdir(folder); if (!this.folders.includes(folder)) this.folders.push(folder); this.on.list(); }); }
   star(note) { note.star = !note.star; return this.enqueue(() => this.saveStars()); }
   saveStars() { return this.bridge.setStarred(this.notes.filter(note => note.star && !note.deleted).map(note => note.path)); }
-  trash(note) {
-    return this.enqueue(async () => {
+  async trash(note) {
+    if (note.away) throw new Error(NOT_HERE);
+    for (let i = 0; await this.enqueue(() => this.trashNow(note)) === 'away'; i++) {
+      const found = i < 2 && await Promise.race([this.bridge.fetch(note.path), wait(BRING_ONE)]); if (!found?.ok) throw new Error('iCloud에서 이 노트의 파일을 받지 못해 옮기지 않았습니다. 잠시 후 다시 시도해 주세요.');
+    }
+  }
+  async trashNow(note) {
       this.requireFree(note);
-      if (await this.saveNote(note) === 'busy') throw new Error('다른 앱에 저장하지 않은 글이 있는 노트입니다. 잠시 후 다시 시도해 주세요.');
+      if (await this.saveNote(note) === 'busy') throw this.held(note);
       await this.saveGrowth(note);
-      const result = await this.bridge.trash(note.path, this.record(note).hash, this.record(note).marks ? toRecord(this.record(note).marks, note.content) : undefined);
+      const result = await this.bridge.trash(note.path, this.record(note).hash, this.record(note).marks && !this.record(note).waiting ? toRecord(this.record(note).marks, note.content) : undefined);
+      if (result.away) return 'away';
       if (result.conflict) { await this.take(result.file); throw new Error('방금 다른 앱에서 바뀐 노트라 옮기지 않았습니다. 내용을 확인해 주세요.'); }
       this.keepGrowth(note); this.forget(note);
       if (result.item) this.add(result.item, { deleted: true });
-      this.on.list();
-    });
+      this.on.list(); return undefined;
   }
   restore(note) { return this.enqueue(async () => { const file = await this.bridge.restore(note.id); this.forget(note); const back = this.add(file); if (file.recordFailed) { this.marksOf(back); this.recordResult(back, file); this.settleJournal(); } if (this.kept.length) this.returnGrowth(); if (file.growth) this.record(back).growthDirty = true; await this.saveGrowth(back); this.on.list(); return back; }); }
   purge(note) { return this.enqueue(async () => { await this.bridge.purge(note.id); const left = this.kept.filter(({ path, growth }) => !growth || path !== note.path || growth.seen?.print !== quickHash(note.content)); if (left.length !== this.kept.length) { this.kept = left; this.settleJournal(); } this.forget(note); this.on.list(); }); }

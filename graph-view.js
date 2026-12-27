@@ -136,7 +136,7 @@ export function createGraph(app) {
   }
 
   // ── Words around the picture ─────────────────────────────────────────────
-  function showCount() { const { nodes, links } = scene.graph, notes = nodes.filter(node => node.note).length, number = value => value.toLocaleString('ko-KR'); $('#graph-count').textContent = nodes.length ? `노트 ${number(notes)}개 · 연결 ${number(links.length)}개${scene.done ? '' : ' · 배치하는 중'}` : ''; $('#graph-empty').hidden = nodes.length > 0; if (!$('#graph-list').hidden) showList(); }
+  function showCount() { const { nodes, links } = scene.graph, notes = nodes.filter(node => node.note).length, number = value => value.toLocaleString('ko-KR'); $('#graph-count').textContent = nodes.length ? `노트 ${number(notes)}개 · 연결 ${number(links.length)}개${scene.done ? '' : ' · 배치하는 중'}${app.incomplete() ? ` · ${app.incomplete()}` : ''}` : app.incomplete(); $('#graph-empty').hidden = nodes.length > 0; if (!$('#graph-list').hidden) showList(); }
   function showScope() { $('#graph-scope').hidden = !near; if (near) { const i = findCenter(near.graph, near.center); $('#graph-center').textContent = near.graph.nodes[i]?.title ?? ''; } showCard(); }
   function showCard() {
     const node = scene && scene.graph.nodes[scene.chosen]; $('#graph-card').hidden = !node; if (!node) return;
