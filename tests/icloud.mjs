@@ -7,7 +7,7 @@ import { Cloud } from '../desktop/cloud.mjs';
 import { tempFolder } from './helpers.mjs';
 
 const STAT = `#!/bin/sh
-here=$(dirname "$0"); shift 2; [ -e "$here/silent" ] && exec sleep 600
+here=$(dirname "$0"); shift 2; [ -e "$here/silent" ] && echo $$ >> "$here/hanging" && exec sleep 20 # Ends by itself: no test ends a process by a number from a file.
 ls -dfi -- "$@" | while read -r id file; do if [ -e "$here/$id" ]; then echo 1073741856; else echo 0; fi; done
 `;
 const CAT = `#!/bin/sh
@@ -41,6 +41,8 @@ export function iCloud(t) {
     mode(file, mode = '') { fs.writeFileSync(at(file) + '.mode', mode); },
     /** `stat` does not answer any more, or again. */
     silent(on) { const file = path.join(tools, 'silent'); if (on) fs.writeFileSync(file, ''); else fs.rmSync(file, { force: true }); },
+    /** Those of them that are still running. */
+    hanging: () => { let list = []; try { list = fs.readFileSync(path.join(tools, 'hanging'), 'utf8').trim().split('\n').map(Number).filter(pid => pid > 1); } catch { /* none */ } return list.filter(pid => { try { return process.kill(pid, 0); } catch { return false; } }); },
     isAway: file => fs.existsSync(at(file)),
     asked: file => { let list = []; try { list = fs.readFileSync(path.join(tools, 'asked'), 'utf8').trim().split('\n'); } catch { /* nobody asked */ } return file ? list.filter(item => item === file).length : list.length; },
   };

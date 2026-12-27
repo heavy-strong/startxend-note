@@ -35,7 +35,7 @@ export class Cloud {
   }
   /** One file has stopped the program for a while. No other one does, until `stat` answers again. */
   listen(full) {
-    if (this.silent) return; this.silent = true;
+    if (this.silent) return; this.silent = true; if (this.stopped) return;
     const ask = () => {
       const child = execFile(this.stat, ['-f', '%f', full], { timeout: this.answers, killSignal: 'SIGKILL' }, error => { this.running.delete(stop); if (this.stopped) return; if (error?.killed) setTimeout(() => { if (!this.stopped) ask(); }, this.again).unref(); else this.silent = false; });
       const stop = () => { child.kill('SIGKILL'); child.stdout?.destroy(); child.stderr?.destroy(); child.unref(); }; child.unref(); child.stdout?.unref?.(); child.stderr?.unref?.(); this.running.add(stop);
@@ -51,8 +51,10 @@ export class Cloud {
   async look(files) {
     if (!this.on) return;
     const open = files.filter(([full, stat]) => stat.isFile() && !(stat.blocks > 0) && this.seen.get(full)?.now !== mark(stat));
-    for (let i = 0; i < open.length && !this.silent; i += PATHS) {
-      const part = open.slice(i, i + PATHS), found = parse(await new Promise(done => execFile(this.stat, ['-f', '%f', ...part.map(([full]) => full)], { timeout: this.answers, killSignal: 'SIGKILL' }, (error, out) => { if (error?.killed) this.listen(part[0][0]); done(out); })), part.length);
+    for (let i = 0; i < open.length && !this.silent && !this.stopped; i += PATHS) {
+      const part = open.slice(i, i + PATHS), found = parse(await new Promise(done => {
+        const child = execFile(this.stat, ['-f', '%f', ...part.map(([full]) => full)], { timeout: this.answers, killSignal: 'SIGKILL' }, (error, out) => { this.running.delete(stop); if (error?.killed) this.listen(part[0][0]); done(out); }), stop = () => child.kill('SIGKILL'); this.running.add(stop); // Ended with the folder.
+      }), part.length);
       if (found) part.forEach(([full, stat], at) => this.note(full, mark(stat), found[at])); // Else one of them has just gone: `isAway` asks for each.
     }
   }

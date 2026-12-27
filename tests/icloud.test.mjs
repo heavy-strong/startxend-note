@@ -68,6 +68,12 @@ test('`stat`이 한동안 답하지 않아도 앱은 한 번만 멈추고, 새 �
   cloud.evict(gone, 'slow'); store.edit(note('없음'), '없는 글\n더\n'); await store.flush(); assert.ok(await until(() => get(root, '없음.md') === '없는 글\n더\n')); assert.ok(stops.length <= 1, String(stops)); // Also now nothing is written on top of what is not here.
   cloud.silent(false); assert.ok(await until(() => !vault.cloud.silent)); cloud.evict(path.join(root, '글.md')); assert.ok(!vault.isHere(path.join(root, '글.md')));
 });
+for (const when of ['여는 중에', '연 뒤에']) test(`폴더를 닫으면 답하지 않는 \`stat\`도 끝난다: ${when}`, async t => {
+  const root = tempFolder(t), cloud = iCloud(t); for (let i = 0; i < 5; i++) cloud.evict(put(root, `노트 ${i}.md`, `글 ${i}\n`), 'hang');
+  const vault = new FolderVault(root, { cloud: cloud.cloud({ answers: 30_000 }) }); if (when === '여는 중에') cloud.silent(true); const opening = vault.open().catch(() => {});
+  if (when === '연 뒤에') { await opening; cloud.silent(true); put(root, '새것.md', ''); fs.truncateSync(path.join(root, '새것.md'), 9); }
+  assert.ok(await until(() => cloud.hanging().length === 1)); const start = performance.now(); await vault.close(); await opening; assert.ok(await until(() => !cloud.hanging().length, 1000)); await sleep(300); assert.deepEqual(cloud.hanging(), []); assert.ok(performance.now() - start < 1500); // And no other one is started.
+});
 test('한 번에 몇 개씩만 받는다', async t => {
   const root = tempFolder(t), cloud = iCloud(t); for (let i = 0; i < 12; i++) cloud.evict(put(root, `노트 ${i}.md`, `글 ${i}\n`), 'slow'); const { store, vault } = await open(t, root, cloud); let most = 0; const timer = setInterval(() => { most = Math.max(most, vault.cloud.running.size); }, 5); t.after(() => clearInterval(timer));
   assert.ok(await until(() => !store.away().length, 10_000)); assert.ok(most <= 3, String(most)); for (let i = 0; i < 12; i++) assert.equal(store.byPath(`노트 ${i}.md`).content, `글 ${i}\n`);
