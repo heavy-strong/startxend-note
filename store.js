@@ -1,7 +1,7 @@
 // Notes in memory and their files. Every disk operation runs one after another, and
 // text that did not come from us is merged, never overwritten.
 import { absorbed, adopt, confirmation, declared, fill, follow, fromRecord, hasClaim, kindOf, lengthOf, overlay, paint, propertyChange, splice, toRecord, UNKNOWN } from './authorship/core.js';
-import { changesBetween, distance, merge3 } from './shared/merge.js';
+import { alreadyIn, changesBetween, distance, merge3 } from './shared/merge.js';
 import { holds, mergeGrowth, quickHash, readGrowth } from './shared/growth.js';
 import { invalidTitle, pathKey } from './shared/names.js';
 import { belongs, isOther, mayBelong } from './growth.js';
@@ -457,7 +457,7 @@ export class NoteStore {
     ancestor ??= [...record.recent.map(item => item.text), ...(late ? [] : [record.base])].reduce((best, text) => { const away = distance(text, theirs); return !best || away < best.away ? { text, away } : best; }, null).text;
     let merged = merge3(ancestor, note.content, theirs);
     // Repeating our last edit on their text must not take anything out of it silently.
-    if (merged.conflict || (ancestor !== record.base && removes(theirs, merged.text))) {
+    if ((merged.conflict && !(late && alreadyIn(ancestor, note.content, theirs))) || (ancestor !== record.base && removes(theirs, merged.text))) {
       // Their text is safe in its own file before anything replaces it. Then merge again:
       // typing may have continued meanwhile.
       await this.keepCopy(note, theirs);

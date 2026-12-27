@@ -132,12 +132,21 @@ export function withoutLater({ text, marks }, known) {
 }
 /** The command may have added properties. They say nothing about whose text is there. */
 const inner = text => text.slice(frontmatter(text).length);
+/** Where `part` stands word for word between empty lines, as a command puts it in: all those places. */
+function places(text, part) {
+  const front = frontmatter(text).length, padded = `\n\n${text.slice(front)}\n\n`, found = [];
+  for (let at = padded.indexOf(`\n\n${part}\n\n`); at >= 0; at = padded.indexOf(`\n\n${part}\n\n`, at + part.length)) found.push(front + at); return found;
+}
+const NONE = { runs: [], origins: {} };
+/** Takes it out once: the last one, because commands write at the end. */
+function cut({ text, marks }, part) { const from = places(text, part).at(-1), to = from + part.length; return from === undefined ? null : { text: text.slice(0, from) + text.slice(to), marks: { ...marks, runs: splice(marks.runs, [{ from, to, runs: [] }]) } }; }
 /**
  * What happened to the text of the command since it was written? `lost`: another program put back the text from
  * before, with something of its own. `undone`: exactly the text from before is there again, so somebody took it back.
  * `unsure`: it is not there, and it may have been corrected or replaced by a person. Only `lost` is written again.
+ * `theirs`: lines of other commands. They may all be gone, and it is the same note.
  */
-export function fate(before, written, now, body, passage) {
+export function fate(before, written, now, body, passage, theirs = new Set()) {
   if (now === written || (body && count(now, body) > count(before, body))) return 'kept';
   if (plain(now) === plain(before)) return plain(written) === plain(before) ? 'kept' : 'undone';
   const old = linesOf(before), ours = linesOf(written), there = linesOf(now), fresh = more(ours, old), changed = more(old, there), news = more(there, old);
@@ -146,9 +155,25 @@ export function fate(before, written, now, body, passage) {
     if (count(written, passage) < count(before, passage) ? count(now, passage) >= count(before, passage) : more(old, ours).every(line => (there.get(line) ?? 0) >= old.get(line))) return 'lost';
     const other = more(there, ours); return more(ours, there).filter(line => !other.some(own => alike(own, line))).length * 2 > ours.size || distance(inner(now), inner(written)) >= distance(inner(now), inner(before)) ? 'unsure' : 'kept'; // An edit of the new text; not of the old one, and not another note.
   }
-  const added = news.filter(line => !changed.some(was => alike(was, line))), missing = changed.filter(was => !news.some(line => alike(was, line)));
+  const added = news.filter(line => !changed.some(was => alike(was, line))), missing = changed.filter(was => !theirs.has(was) && !news.some(line => alike(was, line)));
   if (!fresh.length || fresh.some(line => (there.get(line) ?? 0) > (old.get(line) ?? 0)) || added.some(line => fresh.some(own => alike(own, line)))) return 'kept';
   // The name is of another note now, or the new text may be what became of ours. A callout would have left its first line.
-  if (missing.length * 2 > old.size || (added.length > 0 && !fresh.some(line => /^>\s*\[!ai\]/i.test(line)))) return 'unsure';
+  if (missing.length * 2 > [...old.keys()].filter(line => !theirs.has(line)).length || (added.length > 0 && !fresh.some(line => /^>\s*\[!ai\]/i.test(line)))) return 'unsure';
   return 'lost';
+}
+/**
+ * The same for the command `id`, in a note where others write, too. What they wrote says nothing about our text: it is
+ * taken out first, as often as they wrote it, but only word for word. What somebody changed is a line like any other.
+ */
+export function judge(last, note, id, body, passage) {
+  if (passage) return fate(last.note.text, last.text, withoutLater(note, last.marks), body, passage);
+  const all = { ...last.marks.origins, ...note.marks.origins }, own = all[id]?.text, others = Object.keys(all).filter(key => key !== id && all[key].how === 'command' && all[key].text).map(key => all[key].text);
+  let before = last.note.text, written = last.text, now = note; if (own && places(note.text, own).length > places(before, own).length) return 'kept';
+  // First what was not there before ours: it may be word for word what an earlier command wrote and somebody has changed since.
+  const stood = others.filter(text => places(before, text).length); for (const text of others) if (!stood.includes(text)) now = cut(now, text) ?? now;
+  now = withoutLater(now, last.marks);
+  for (const text of stood) { const left = [before, written, now].map(from => cut({ text: from, marks: NONE }, text)?.text ?? null); if (left.every(one => one !== null)) [before, written, now] = left; }
+  // Texts of other commands are gone together with ours, and nothing else has changed: somebody took all of it back.
+  if (plain(now) === plain(stood.reduce((text, part) => places(now, part).length ? text : cut({ text, marks: NONE }, part)?.text ?? text, before))) return plain(written) === plain(before) ? 'kept' : 'undone';
+  return fate(before, written, now, body, undefined, new Set(others.flatMap(text => text.split('\n'))));
 }

@@ -425,7 +425,7 @@ export class FolderVault {
             const kept = path.join(this.ownFolder('history', localDay()), `늦은 쓰기 ${path.basename(old, '.old')}.md`);
             fs.copyFileSync(old, kept, fs.constants.COPYFILE_EXCL); this.versions?.push({ file: kept, size: found.bytes.length });
           } catch (error) { this.onError(error); }
-          this.onChange({ late: [this.describe(rel, found.bytes, found.stat)] });
+          this.onChange({ late: [{ ...this.describe(rel, found.bytes, found.stat), base: hash }] }); // `base`: what its writer had started from.
         }
         fs.rmSync(old, { force: true });
       } catch (error) { this.onError(error); }

@@ -165,5 +165,24 @@ export function changesBetween(from, to) {
   });
 }
 
+/** The lines of `text` that have characters `base` did not have there. Lines that only lost something do not count. */
+function newLines(base, text) {
+  const found = []; let shift = 0, last = -1;
+  for (const { from, to, insert } of changesBetween(base, text)) {
+    let at = from + shift; shift += insert.length - (to - from);
+    for (const piece of insert.split('\n')) {
+      const start = text.lastIndexOf('\n', at - 1) + 1, end = text.indexOf('\n', start), line = text.slice(start, end < 0 ? text.length : end);
+      if (piece && line.trim() && start !== last) { found.push(line); last = start; }
+      at += piece.length + 1;
+    }
+  }
+  return found;
+}
+/** Every new line of `late` is a new line of `now` too, or the start of one (from four characters on), in the same order. */
+export function alreadyIn(base, now, late) {
+  const have = newLines(base, now); let i = 0;
+  return newLines(base, late).every(line => { while (i < have.length && !(have[i].length >= line.length && grown(line, have[i]))) i++; return i++ < have.length; });
+}
+
 /** Characters removed plus characters added: how far one version is from another. */
 export const distance = (a, b) => changesBetween(a, b).reduce((sum, change) => sum + change.to - change.from + change.insert.length, 0);
