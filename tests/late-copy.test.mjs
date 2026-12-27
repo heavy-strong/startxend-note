@@ -89,9 +89,10 @@ test('저장하는 순간 다른 앱이 파일을 줄여 한 번 크기와 다�
   fs.statSync = (name, ...rest) => { const stat = statSync(name, ...rest); if (String(name) === file && ++reads === 2) stat.size += 100; return stat; }; t.after(() => { fs.statSync = statSync; }); // The second look is the one before the file is replaced: the size is still the old one.
   const saved = vault.save('가.md', '새 글\n', hash); fs.statSync = statSync; assert.ok(saved.hash); assert.ok(reads > 2); assert.equal(fs.readFileSync(file, 'utf8'), '새 글\n');
 });
-for (const [when, from] of [['처음 읽을 때부터', 0], ['바꾸기 직전 확인에서', 1]]) for (const [name, part] of [['0바이트', 0], ['앞부분', Buffer.byteLength('내 글 하나\n')]]) test(`저장할 때 ${when} 노트가 계속 적게 읽히면(${name}) 잘린 글을 다른 앱의 글로 보지 않고 저장을 미룬다`, async t => {
-  const root = tempFolder(t), file = path.join(root, '가.md'), mine = OURS + '내가 쓴 줄\n'; fs.writeFileSync(file, OURS); const { store, note, notices } = await openStore(t, root), { readFileSync } = fs; let reads = 0; store.edit(note('가'), mine);
-  fs.readFileSync = (name, ...rest) => { const bytes = readFileSync(name, ...rest); return String(name) === file && reads++ >= from ? bytes.subarray(0, part) : bytes; }; t.after(() => { fs.readFileSync = readFileSync; });
-  await assert.rejects(store.flush(), /끝까지 읽지 못해서/); fs.readFileSync = readFileSync; assert.equal(note('가').content, mine); assert.equal(fs.readFileSync(file, 'utf8'), OURS);
+for (const [when, from] of [['처음 읽을 때부터', true], ['바꾸기 직전 확인에서', false]]) for (const [name, part] of [['0바이트', 0], ['앞부분', Buffer.byteLength('내 글 하나\n')]]) test(`저장할 때 ${when} 노트가 계속 적게 읽히면(${name}) 잘린 글을 다른 앱의 글로 보지 않고 저장을 미룬다`, async t => {
+  const root = tempFolder(t), file = path.join(root, '가.md'), mine = OURS + '내가 쓴 줄\n'; fs.writeFileSync(file, OURS); const { store, vault, note, notices } = await openStore(t, root), { readFileSync } = fs, { fill } = vault; let cut = from; store.edit(note('가'), mine);
+  vault.fill = (...args) => { fill.apply(vault, args); cut = true; }; // The new file is ready: only the look before the replacement is left. How often the copy reads the note depends on the system.
+  fs.readFileSync = (name, ...rest) => { const bytes = readFileSync(name, ...rest); return String(name) === file && cut ? bytes.subarray(0, part) : bytes; }; t.after(() => { fs.readFileSync = readFileSync; });
+  await assert.rejects(store.flush(), /끝까지 읽지 못해서/); fs.readFileSync = readFileSync; vault.fill = fill; assert.equal(note('가').content, mine); assert.equal(fs.readFileSync(file, 'utf8'), OURS);
   await store.flush(); assert.equal(fs.readFileSync(file, 'utf8'), mine); assert.equal(store.notes.length, 1); assert.deepEqual(notices, []);
 });
