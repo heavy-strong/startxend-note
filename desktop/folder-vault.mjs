@@ -1,4 +1,4 @@
-import fs from './fs.mjs'; // `copyFileSync` of Node.js can wait for ever.
+import fs, { copyToReplace } from './fs.mjs'; // `copyFileSync` of Node.js can wait for ever.
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { claimsHuman } from '../notes.js';
@@ -386,7 +386,7 @@ export class FolderVault {
     const temp = path.join(this.ownFolder('tmp'), randomUUID());
     const old = temp + '.old';
     try {
-      fs.copyFileSync(full, temp); // Brings along permissions and Finder tags.
+      if (!copyToReplace(full, temp)) this.onError(new Error(`${rel}: Finder 태그를 새 파일로 옮기지 못했습니다.`)); // Permissions come along in any case.
       this.fill(temp, bytes, current.stat.birthtimeMs / 1000); // A `Date` would round it, and by it a note is known again.
       const check = this.readSettled(full, before.hash);
       if (!check) return { missing: true };
