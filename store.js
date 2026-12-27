@@ -29,6 +29,21 @@ const stored = links => links.map(({ goal, ...link }) => ({ ...link, goal: { pat
 const removes = (from, to) => changesBetween(from, to).some(change => change.to > change.from);
 /** The same, but white space alone is no loss. */
 const loses = (from, to) => changesBetween(from, to).some(change => !change.insert.replace(/\s/g, '').includes(from.slice(change.from, change.to).replace(/\s/g, '')));
+const joined = (left, right) => /^[\p{L}\p{N}]{2}$/u.test((left ?? '') + (right ?? ''));
+/** A word written since `earlier` that `to` has only as the end of another word: “3시” in “13시 30분”. No letter is missing, but the word is. */
+const swallows = (from, to, earlier) => {
+  const typed = changesBetween(from, earlier).filter(change => change.to > change.from); if (!typed.length) return false;
+  return changesBetween(from, to).some(({ from: start, to: end, insert }) => {
+    const old = from.slice(start, end), word = old.trimStart(); start += old.length - word.length;
+    const hidden = (at, before) => joined(before, from[at]) && !joined(from[at - 1], from[at]) && typed.some(change => change.from <= at && at < change.to);
+    if (word) { const found = []; for (let at = insert.indexOf(word); at >= 0; at = insert.indexOf(word, at + 1)) found.push(at); return found.length > 0 && found.every(at => hidden(start, at ? insert[at - 1] : from[start - 1])); }
+    for (let turn = 0; turn <= insert.length; turn++) { // “33시” from “3시”: the same insertion can stand at more than one place.
+      if (hidden(start, insert.at(-1))) return true;
+      if (!start || insert.at(-1) !== from[start - 1]) return false; insert = from[--start] + insert.slice(0, -1);
+    }
+    return false;
+  });
+};
 
 export class NoteStore {
   /**
@@ -551,7 +566,7 @@ export class NoteStore {
     if (late && !record.recent.length) { await this.keepCopy(note, theirs); return; }
     ancestor ??= [...record.recent.map(item => item.text), ...(late ? [] : [record.base])].reduce((best, text) => { const away = distance(text, theirs); return !best || away < best.away ? { text, away } : best; }, null).text;
     // Older than our last save and closest to it: put back from somewhere, by somebody who cannot have seen what it takes out.
-    if (!late && !back && ancestor === record.base && file.updated < record.recent.at(-1)?.saved && loses(record.base, theirs)) await this.keepCopy(note, note.content, 'back');
+    if (!late && !back && ancestor === record.base && file.updated < record.recent.at(-1)?.saved && (loses(record.base, theirs) || swallows(record.base, theirs, record.recent[0].text))) await this.keepCopy(note, note.content, 'back');
     let merged = merge3(ancestor, note.content, theirs);
     // Repeating our last edit on their text must not take anything out of it silently.
     if ((merged.conflict && !(late && alreadyIn(ancestor, note.content, theirs))) || (ancestor !== record.base && removes(theirs, merged.text))) {
