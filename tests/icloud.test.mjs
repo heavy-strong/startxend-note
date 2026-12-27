@@ -202,6 +202,19 @@ test('두 Mac이 쓴 노트가 “가 2.md”로 갈라져도 이름 변경으�
   fs.renameSync(path.join(root, '링크.md'), path.join(root, '링크 2.md')); assert.ok(await until(() => note('링크 2') && !note('링크'), 5000)); // A real rename of this kind is still followed.
 });
 
+for (const [to, way] of [['회의 2', '저장이 먼저'], ['회의 2', '계속 입력'], ['새 회의', '저장이 먼저']]) test(`입력하는 동안 다른 프로그램이 이름을 바꿔도 노트가 둘이 되지 않는다: ${to}, ${way}`, async t => {
+  const root = tempFolder(t); put(root, '회의.md', '첫 줄\n'); const { store, note, notices } = await openStore(t, root); await sleep(1200); const item = note('회의'); let all = '첫 줄\n';
+  store.edit(item, all += '하나 '); await store.flush(); fs.renameSync(path.join(root, '회의.md'), path.join(root, to + '.md'));
+  store.edit(item, all += '둘 '); await store.enqueue(() => store.saveDirty()); assert.ok(!fs.existsSync(path.join(root, '회의.md'))); // Before anybody has seen the new name.
+  if (way === '계속 입력') for (let i = 0; i < 20; i++) { store.edit(item, all += `낱말${i} `); await sleep(60); await store.enqueue(() => store.saveDirty()); }
+  assert.ok(await until(() => note(to) === item)); await store.flush(); assert.deepEqual(files(root), [to + '.md']); assert.equal(get(root, to + '.md'), all); assert.deepEqual(notices, []);
+});
+test('“이름 2.md”가 이름 변경인지 기다리는 동안에도 다른 노트의 변경은 바로 보인다', async t => {
+  const root = tempFolder(t); put(root, '회의.md', '회의 글\n'); put(root, '다른 노트.md', '옛 글\n'); const { note, store } = await openStore(t, root); await sleep(1200);
+  fs.unlinkSync(path.join(root, '회의.md')); put(root, '회의 7.md', '새로운 다른 글\n'); put(root, '다른 노트.md', '바뀐 글\n'); assert.ok(await until(() => note('다른 노트').content === '바뀐 글\n', 1000)); assert.ok(note('회의')); // Not known yet.
+  assert.ok(await until(() => note('회의 7') && !note('회의'), 5000)); assert.equal(store.notes.length, 2);
+});
+
 // ── 10. 폴더 사이를 오갈 때 ───────────────────────────────────────────────────
 test('전에 연 폴더의 소식은 지금 폴더의 노트에 들어가지 않는다', async t => {
   const root = tempFolder(t); put(root, '가.md', '1'); let send; const { bridge, vault } = await openStore(t, root); bridge.onChange = fn => { send = fn; }; const { NoteStore } = await import('../store.js'), store = new NoteStore(bridge); t.after(() => store.stopTimers());

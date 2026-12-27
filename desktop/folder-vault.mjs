@@ -40,6 +40,7 @@ function writeNumbered(start, end, bytes) {
     try { writeWhole(file, bytes); return file; } catch (error) { if (error.code !== 'EEXIST') throw error; }
   }
 }
+const MAYBE_BACK = 1500, LEAVING = 2000; // How long a new "이름 2.md" may still be the other half of a conflict, and how long a reported rename may take to be known everywhere.
 const LIST_WAIT = 15_000, READ_WAIT = 5000; // A folder or a file that does not answer must not hold back the others.
 export const WAITING = 'iCloud에서 노트를 받는 중입니다. 다 받으면 바로 열립니다.';
 const COPY = /^(.+) \d+\.json$/; // iCloud keeps the file of the other Mac under such a name.
@@ -69,6 +70,7 @@ export class FolderVault {
     this.growthSeen = new Map(); this.pendingGrowth = false; // name below `.folio/growth` → stamp of the file we last read or wrote
     this.recordStamps = new Map(); // relative path → stamp of that record file: iCloud reports a file also when only its content came or went
     this.cloud = cloud; this.fetcher = fetching ? new Fetcher(cloud, (full, reason) => this.fetched(full, reason), fetching) : null; // `null`: only `fetch` brings files.
+    this.leaving = new Map(); // notes that are gone while a new "이름 2.md" is there, or that have just been found under another name → since when
     this.claims = new Map(); // notes that say `authorship: human` while the list of first seen notes is not here
     this.closing = new Promise(resolve => { this.endWaiting = resolve; });
     this.late = new Map(); // links to replaced files that another program may still be writing
@@ -477,7 +479,7 @@ export class FolderVault {
     const full = this.file(rel);
     if (this.hasDraft(rel)) return { busy: true };
     const current = this.readWhole(full, baseHash);
-    if (!current) return { missing: true };
+    if (!current) return this.isLeaving(rel) ? { busy: true } : { missing: true };
     const before = this.describe(rel, current.bytes, current.stat);
     if (before.hash !== baseHash) return { conflict: true, file: this.outside(rel, before, current) };
     if (before.readonly) throw new Error(before.readonly);
@@ -491,7 +493,7 @@ export class FolderVault {
       const tagged = copyToReplace(full, temp); // Permissions come along in any case.
       this.fill(temp, bytes, current.stat.birthtimeMs / 1000); // A `Date` would round it, and by it a note is known again.
       const check = this.readWhole(full, before.hash);
-      if (!check) return { missing: true };
+      if (!check) return this.isLeaving(rel) ? { busy: true } : { missing: true };
       if (!check.bytes?.equals(current.bytes)) return { conflict: true, file: this.outside(rel, this.describe(rel, check.bytes, check.stat), check) };
       try { fs.linkSync(full, old); } catch (error) { if (!noLinks(error)) throw error; }
       stat = fs.statSync(temp); // Before it comes to its place: afterwards another program's file could be there already.
@@ -504,6 +506,14 @@ export class FolderVault {
     if (goals.length || this.links?.some(item => here(item.path))) this.linked(this.links.filter(item => !here(item.path)));
     const saved = this.remember(rel, { hash: hashOf(bytes) }, stat);
     return { ...saved, created, updated: stat.mtimeMs, ...(record && this.saveRecord(rel, record)) };
+  }
+  /** Has this note, whose file is gone, only got another name that is not reported yet? Written now, it would be there twice. */
+  isLeaving(rel) {
+    if (Date.now() - this.leaving.get(rel) < LEAVING) return true;
+    const known = this.known.get(rel), folder = folderOf(rel), dir = path.dirname(this.file(rel)); if (!known?.ino) return false;
+    let names = []; try { names = fs.readdirSync(dir); } catch { /* the folder is gone, too */ }
+    const found = names.some(name => /\.md$/i.test(name) && !this.known.has((folder ? folder + '/' : '') + name) && fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false })?.ino === known.ino);
+    if (found && this.ready) { this.rescan = true; this.schedule(); } return found;
   }
   /** Write and sync a temporary file, keeping the creation date that other apps sort by. */
   fill(temp, bytes, created, modified = new Date()) {
@@ -749,6 +759,8 @@ export class FolderVault {
     }
   }
   schedule(delay = 40) { this.timer ??= setTimeout(() => { this.timer = null; void this.check(); }, delay); }
+  /** Which names are there now? What is in the notes is not read again. */
+  refreshNames() { this.namesOnly = true; return this.check(); }
   /** Look at the whole folder again, for example when the window gets focus. */
   refresh() { this.rescan = true; return this.check(); }
   check() {
@@ -784,7 +796,7 @@ export class FolderVault {
     const names = [...this.pending]; this.pending.clear();
     const recordNames = new Set([...this.pendingRecords].map(pathKey)); this.pendingRecords.clear();
     let scan = this.rescan; this.rescan = false;
-    const everything = scan;
+    const everything = scan; if (this.namesOnly) scan = true; this.namesOnly = false;
     const change = { changed: [], added: [], removed: [], renamed: [], records: [], growth: [], folders: null }, growth = this.pendingGrowth || scan; this.pendingGrowth = false;
     for (const rel of names) {
       if (this.known.has(rel) && fs.existsSync(path.join(this.root, rel))) { const file = await this.attempt(rel, () => this.changed(rel)); if (file) change.changed.push(file); }
@@ -796,9 +808,16 @@ export class FolderVault {
       // A replace by another app can look like a short absence.
       if (absent().length) await again(150);
       // When two Macs wrote, iCloud moves one text to "이름 2.md" and puts the other one at the old name. That is a note of its own and no rename.
-      for (let i = 0; i < 5 && absent().some(([rel]) => files.some(name => !this.known.has(name) && name.startsWith(rel.slice(0, -3) + ' ') && /^ \d+\.md$/i.test(name.slice(rel.length - 3)))); i++) await again(300);
-      const missing = absent();
+      // Which of the two it is shows in a moment. Until then nothing is said about both, and the other notes go on.
+      const held = new Set(), now = Date.now(); for (const [rel, since] of this.leaving) if (present.has(rel) || (!this.known.has(rel) && now - since >= LEAVING)) this.leaving.delete(rel);
+      for (const [rel] of absent()) {
+        const beside = files.filter(name => !this.known.has(name) && name.startsWith(rel.slice(0, -3) + ' ') && /^ \d+\.md$/i.test(name.slice(rel.length - 3))); if (!beside.length) continue;
+        if (!this.leaving.has(rel)) this.leaving.set(rel, now); if (now - this.leaving.get(rel) < MAYBE_BACK) for (const name of [rel, ...beside]) held.add(name);
+      }
+      if (held.size) setTimeout(() => { if (!this.closed) void this.refreshNames(); }, 300).unref();
+      const missing = absent().filter(([rel]) => !held.has(rel));
       for (const rel of files) {
+        if (held.has(rel)) continue;
         if (this.known.has(rel)) { if (everything) { const file = await this.attempt(rel, () => this.changed(rel)); if (file) change.changed.push(file); } continue; }
         const full = path.join(this.root, rel); let found, file;
         try { found = this.readBytes(full); if (found?.bytes?.length < found?.stat.size) throw awayError(full); }
@@ -813,7 +832,7 @@ export class FolderVault {
         const same = at >= 0 ? at : missing.findIndex(([, known]) => found.stat.size > 0 && (file.away || known.away ? FolderVault.sameStamp(`0${moved(known)}`, date) : known.hash === file.hash));
         if (same >= 0) {
           const [[from, known]] = missing.splice(same, 1);
-          this.known.delete(from);
+          this.known.delete(from); this.leaving.set(from, Date.now());
           this.recordWork(() => this.moveRecord(from, rel)); this.recordWork(() => this.moveGrowth(from, rel));
           change.renamed.push({ from, to: rel });
           if (file.away) { this.known.set(rel, { ...known, ino: found.stat.ino }); continue; } // What we know of it stays; `changed` brings what is new.
@@ -822,7 +841,7 @@ export class FolderVault {
         } else { change.added.push(file); if (file.away) { this.rememberAway(rel, found.stat); file.seq = this.seq; continue; } }
         this.remember(rel, file, found.stat);
       }
-      for (const [rel] of missing) if (!fs.existsSync(path.join(this.root, rel))) { this.known.delete(rel); change.removed.push(rel); }
+      for (const [rel] of missing) if (!fs.existsSync(path.join(this.root, rel))) { this.known.delete(rel); this.leaving.delete(rel); change.removed.push(rel); }
       change.folders = folders;
       this.watchFolders(folders);
       if (this.rescan) this.schedule(); // Files may have arrived in a new folder before it was watched.
