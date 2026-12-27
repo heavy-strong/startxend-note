@@ -232,6 +232,8 @@ export function absorbed(ours, text, stored) {
   const marks = adopt(ours, text, theirs, stored.text), same = stored.text === text;
   return { marks, ahead: same ? null : stored, write: same ? adopt(theirs, text, marks, text) !== theirs : saysMore(marks) };
 }
+/** A record without what it says is 내 글 or was marked human. For one that may be about another note. */
+export const withoutMine = record => ({ ...record, runs: Array.isArray(record?.runs) ? record.runs.map(run => ['ai', 'quote'].includes(run?.[1]) ? run : [run?.[0], 'unknown']) : null });
 /** Is there anything in these marks that a note without a record would not say? */
 export const saysMore = ({ runs, origins }) => runs.some(([, mark]) => kindOf(mark) !== UNKNOWN || isClaimed(mark, origins));
 

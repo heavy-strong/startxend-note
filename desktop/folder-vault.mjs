@@ -852,7 +852,7 @@ export class FolderVault {
     for (const key of keys) {
       if (own.has(key) || !fs.existsSync(path.join(top, key))) continue;
       const value = this.readJson(path.join(top, key))?.value; if (!value?.hash || typeof value.text !== 'string') continue;
-      const beside = COPY.test(key) && own.get(key.replace(COPY, '$1.json')); if (beside && !this.known.get(beside).away) { found.push({ path: beside, record: value }); continue; }
+      const beside = COPY.test(key) && own.get(key.replace(COPY, '$1.json')); if (beside && !this.known.get(beside).away) { found.push({ path: beside, record: value, copy: true }); continue; }
       const size = Buffer.byteLength(value.text), free = [...this.known].filter(([rel, known]) => !known.away && Number(known.stamp.split(':')[1]) === size && !fs.existsSync(this.recordFile(rel)));
       const same = free.filter(([rel]) => { try { return textHash(this.read(rel)?.text ?? '') === value.hash; } catch { return false; } }); if (same.length === 1) found.push({ path: same[0][0], record: value });
     }
