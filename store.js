@@ -742,7 +742,10 @@ export class NoteStore {
   }
   mkdir(folder) { return this.enqueue(async () => { await this.bridge.mkdir(folder); if (!this.folders.includes(folder)) this.folders.push(folder); this.on.list(); }); }
   star(note) { note.star = !note.star; return this.enqueue(() => this.saveStars()); }
-  saveStars() { return this.bridge.setStarred(this.notes.filter(note => note.star && !note.deleted).map(note => note.path)); }
+  async saveStars() {
+    const done = await this.bridge.setStarred(this.notes.filter(note => note.star && !note.deleted).map(note => note.path));
+    if (done?.aside) this.on.notice(`즐겨찾기 목록을 읽을 수 없어 새로 만들었습니다. 이전 목록은 ${done.aside} 파일에 보관했습니다.`);
+  }
   async trash(note) {
     if (note.away) throw new Error(NOT_HERE);
     for (let i = 0; await this.enqueue(() => this.trashNow(note)) === 'away'; i++) {

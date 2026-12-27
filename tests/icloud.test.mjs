@@ -201,6 +201,17 @@ test('즐겨찾기 목록이 아직 여기에 없으면 새 목록으로 바꾸�
   const root = tempFolder(t), cloud = iCloud(t); put(root, '가.md', '1'); put(root, '나.md', '2'); const state = put(root, '.folio/state.json', JSON.stringify({ version: 1, starred: ['가.md'] })); cloud.evict(state, 'empty'); const { store, note } = await open(t, root, cloud, { fetching: { pauses: [600, 600] } });
   await assert.rejects(store.star(note('나')), /즐겨찾기 목록을 아직/); assert.ok(cloud.isAway(state)); cloud.mode(state); assert.ok(await until(() => note('가').star)); assert.ok(await until(() => { const list = JSON.parse(fs.readFileSync(state, 'utf8')).starred; return list.includes('가.md') && list.includes('나.md'); }));
 });
+test('읽을 수 없는 즐겨찾기 목록은 옆에 보관하고, 덜 읽힌 목록은 바꾸지 않는다', async t => {
+  const root = tempFolder(t), state = path.join(root, '.folio/state.json'); for (const name of ['가', '나']) put(root, name + '.md', name); put(root, '.folio/state.json', '{"version":1,"starred":["가.md"'); const { store, note, notices } = await openStore(t, root); await store.star(note('나'));
+  const kept = fs.readdirSync(path.join(root, '.folio')).filter(name => name.startsWith('state (')); assert.equal(kept.length, 1); assert.equal(get(root, '.folio/' + kept[0]), '{"version":1,"starred":["가.md"'); assert.deepEqual(JSON.parse(get(root, '.folio/state.json')).starred, ['나.md']); assert.ok(notices.some(text => text.includes(kept[0])));
+  const { readFileSync } = fs; let cut = true; fs.readFileSync = (file, ...rest) => { const bytes = readFileSync(file, ...rest); return cut && file === state ? bytes.subarray(0, 0) : bytes; }; t.after(() => { fs.readFileSync = readFileSync; }); // iCloud has answered with nothing.
+  await assert.rejects(store.star(note('가')), /즐겨찾기 목록을 아직/); cut = false; assert.deepEqual(JSON.parse(get(root, '.folio/state.json')).starred, ['나.md']); assert.equal(fs.readdirSync(path.join(root, '.folio')).filter(name => name.startsWith('state')).length, 2);
+});
+test('기록의 노트를 찾는 동안 다른 앱이 바꾼 노트를 놓치지 않는다', async t => {
+  const root = tempFolder(t), old = 'AAAA 1234\n', now = 'BBBB 5678\n'; put(root, '.folio/opened', ''); const file = put(root, '가.md', old), { note, vault } = await openStore(t, root); await sleep(1200); vault.ready = false; await sleep(50);
+  fs.writeFileSync(file, now); put(root, '.folio/authorship/딴것.json', recordOf('CCCC 9999\n')); vault.known.get('가.md').stamp = FolderVault.stamp(fs.statSync(file)).replace(/:[^:]*$/, ':1'); await sleep(150); vault.pending.clear(); vault.rescan = false; vault.pendingRecords.add('딴것.json'); vault.ready = true; await vault.check();
+  vault.pending.add('가.md'); await vault.check(); assert.ok(await until(() => note('가').content === now, 2000));
+});
 test('생각 기록이 늦게 와도 덮어쓰지 않고, “가 2.json”도 합친다', async t => {
   const root = tempFolder(t), cloud = iCloud(t), entry = id => ({ id, type: 'thought', time: '2026-12-01T00:00:00.000Z', day: '2026-12-01', sources: [], subject: '가' }), text = '한 노트의 글이 충분히 길어야 합니다. 스물네 글자가 넘는 문장입니다.\n', growth = id => { const about = text; return JSON.stringify({ version: 1, seen: { time: '2026-12-01T00:00:00.000Z', print: '', about }, entries: [entry(id)] }); };
   put(root, '가.md', text); const file = put(root, '.folio/growth/가.json', growth('one')); put(root, '.folio/growth/가 2.json', growth('two')); cloud.evict(file, 'slow'); const { store, note } = await open(t, root, cloud); await store.addGrowth(note('가'), [entry('three')]).catch(() => {});

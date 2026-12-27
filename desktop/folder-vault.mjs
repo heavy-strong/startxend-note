@@ -124,7 +124,8 @@ export class FolderVault {
     return path.join(path.dirname(rel), name);
   }
   readJson(full, { strict = false, want = true } = {}) {
-    try { const { bytes, stat } = this.readHere(full), value = JSON.parse(bytes); return value && typeof value === 'object' ? { value, hash: hashOf(bytes), stamp: FolderVault.stamp(stat) } : null; }
+    try { const { bytes, stat } = this.readHere(full); if (bytes?.length < stat.size) throw awayError(full); // Not all of it: it says nothing yet, and is not damaged.
+      const value = JSON.parse(bytes); return value && typeof value === 'object' ? { value, hash: hashOf(bytes), stamp: FolderVault.stamp(stat) } : null; }
     catch (error) { if (want && isAwayError(error)) this.want(full); if (!gone(error) && !(error instanceof SyntaxError)) { if (strict) throw error; if (!isAwayError(error)) this.onError(error); } return null; }
   }
   /** `stamp` is the one of our file, taken before it comes to its place: afterwards another program's could be there already. */
@@ -719,9 +720,11 @@ export class FolderVault {
     return { ...state, starred: Array.isArray(state.starred) ? state.starred.filter(item => typeof item === 'string') : [] };
   }
   setStarred(starred) {
-    const state = this.readState(true), temp = path.join(this.ownFolder('tmp'), randomUUID()); // A list that is there and cannot be read is not replaced.
+    const state = this.readState(true), temp = path.join(this.ownFolder('tmp'), randomUUID()), file = path.join(this.own, 'state.json'); // A list that is there and cannot be read is not replaced.
+    let aside; if (this.ownStat(file) && !this.readJson(file)) { aside = `.folio/state (읽지 못함 ${randomUUID().slice(0, 8)}).json`; moveNew(file, path.join(this.root, aside)); } // Nor one that cannot be understood.
     fs.writeFileSync(temp, JSON.stringify({ ...state, version: 1, starred }, null, 2), { mode: 0o600 });
-    fs.renameSync(temp, path.join(this.own, 'state.json')); // Replaces a link, never what it points to.
+    fs.renameSync(temp, file); // Replaces a link, never what it points to.
+    return { aside };
   }
   cleanTemp() {
     if (!this.ownStat(this.own) || !this.ownStat(this.temp)) return;
@@ -878,7 +881,8 @@ export class FolderVault {
       const value = this.readJson(path.join(top, key))?.value; if (!value?.hash || typeof value.text !== 'string') continue;
       const beside = COPY.test(key) && own.get(key.replace(COPY, '$1.json')); if (beside && !this.known.get(beside).away) { found.push({ path: beside, record: value, copy: true }); continue; }
       const size = Buffer.byteLength(value.text), free = [...this.known].filter(([rel, known]) => !known.away && Number(known.stamp.split(':')[1]) === size && !fs.existsSync(this.recordFile(rel)));
-      const same = free.filter(([rel]) => { try { return textHash(this.read(rel)?.text ?? '') === value.hash; } catch { return false; } }); if (same.length === 1) found.push({ path: same[0][0], record: value });
+      const same = free.filter(([rel]) => { try { const now = this.readBytes(this.file(rel)); return Boolean(now?.bytes) && textHash(decodeFile(now.bytes)?.text ?? '') === value.hash; } catch { return false; } }); // Not `read`: a change nobody has reported yet would never be.
+      if (same.length === 1) found.push({ path: same[0][0], record: value });
     }
     return found;
   }
